@@ -1,0 +1,344 @@
+{
+  "last_updated": "2026-11-16",
+  "active_milestone": "M0 \u2014 Proxmox Testbed, VFIO & Kernel Debug Harness",
+  "milestones": [
+    {
+      "id": "M0",
+      "title": "Proxmox Testbed, VFIO & Kernel Debug Harness",
+      "weeks": "Weeks 1-2",
+      "status": "in_progress",
+      "gate": "`ioreg -l` inside macOS shows `pci10de,2182` & `pci10de,1aeb`; unsigned test kext loads & logs via serial"
+    },
+    {
+      "id": "M1",
+      "title": "Reference Corpus, Symbol Mapping & Clean-Room RE",
+      "weeks": "Weeks 3-4",
+      "status": "planned",
+      "gate": "Complete class/vtable specification mapping `NVRM` calls to XNU `IOPCIDevice`, `IOFramebuffer`, and `IOAcceleratorFamily2`"
+    },
+    {
+      "id": "M2",
+      "title": "Skeleton Kext, PCIe BAR Bring-Up & VBIOS Extraction",
+      "weeks": "Weeks 5-7",
+      "status": "planned",
+      "gate": "Kext reads `PMC_BOOT_0 == 0x168000a1` (TU116), parses DCB/connector tables from VBIOS, and maps BAR1 VRAM cleanly"
+    },
+    {
+      "id": "M3",
+      "title": "XNU OS Abstraction Layer & GSP Firmware Boot",
+      "weeks": "Weeks 8-11",
+      "status": "planned",
+      "gate": "TU116 GSP boots `gsp_tu116.bin` to `GSP_INIT_DONE` RPC message; clocks, thermals, and VRAM controller initialized"
+    },
+    {
+      "id": "M4",
+      "title": "Display Engine (`NVDisplay 3.0`) & `IOFramebuffer`",
+      "weeks": "Weeks 12-15",
+      "status": "planned",
+      "gate": "macOS `WindowServer` boots to desktop on physical HDMI/DP monitor (or BAR1 framebuffer) with mode switching & hardware cursor"
+    },
+    {
+      "id": "M5",
+      "title": "GPFIFO Channels, DMA Copy Engine & 2D Acceleration",
+      "weeks": "Weeks 16-18",
+      "status": "planned",
+      "gate": "Userland test tool & WindowServer submit pushbuffers via GPFIFO; async DMA blits (>8 GB/s PCIe, >100 GB/s VRAM) pass verification"
+    },
+    {
+      "id": "M6",
+      "title": "3D / Compute Pipeline (`TURING_A`) & Metal/Vulkan Bridge",
+      "weeks": "Weeks 19-20+",
+      "status": "planned",
+      "gate": "Triangle render + compute shader dispatch executing on all 24 TU116 SMs from macOS userspace"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "M0.1",
+      "milestone": "M0",
+      "title": "Configure AMD-Vi IOMMU & bind GTX 1660 Ti (`10de:2182` / `10de:1aeb`) to `vfio-pci` on `pve`",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M0.2",
+      "milestone": "M0",
+      "title": "Provision macOS Testbed VM on Proxmox with Dual-Display (`vmware` VGA + VFIO 1660 Ti)",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M0.3",
+      "milestone": "M0",
+      "title": "Configure XNU Serial Console Debugging (`serial=3`), SIP Disable & Apple KDK",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M0.4",
+      "milestone": "M0",
+      "title": "Set up Reference Linux VFIO VM & QEMU BAR0 MMIO Trace Harness (`trace:vfio_region_*`)",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M1.1",
+      "milestone": "M1",
+      "title": "Fetch & index upstream Turing reference corpus (`open-gpu-kernel-modules`, `open-gpu-doc`, Mesa `NVK`)",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M1.2",
+      "milestone": "M1",
+      "title": "Extract High Sierra Web Driver (`387.10.10.10.40.140`) & dump IOKit vtables (`NVDAResmanWeb`, `GeForceWeb`)",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M1.3",
+      "milestone": "M1",
+      "title": "Author 1:1 XNU-to-NVRM OS Interface Mapping Specification (`docs/OS_INTERFACE_MAP.md`)",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M2.1",
+      "milestone": "M2",
+      "title": "Implement `NVDATuringStartup.kext` matching `pci10de,2182` & mapping BAR0/BAR1/BAR3",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M2.2",
+      "milestone": "M2",
+      "title": "Verify TU116 Silicon ID (`NV_PMC_BOOT_0 == 0x168000a1`), Straps & Thermals (`NV_THERM`)",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M2.3",
+      "milestone": "M2",
+      "title": "Implement VBIOS ROM Reader (`NV_PROM` `0x300000`) & DCB 4.1 Connector Parser",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M2.4",
+      "milestone": "M2",
+      "title": "Build `nvturing-ctl` Userspace Diagnostic CLI & `NVDATuringDiagUserClient`",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M3.1",
+      "milestone": "M3",
+      "title": "Set up XNU Kext Build System for `NVRM` (`src/nvidia/` + `NVOC` targeting `TU102`/`TU116`)",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M3.2",
+      "milestone": "M3",
+      "title": "Implement `os-interface-xnu.cpp` (Memory, Contiguous DMA Pages, Locks, Timers, PCI & MSI IRQs)",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M3.3",
+      "milestone": "M3",
+      "title": "Package & Boot TU116 GSP Firmware (`acr_ucode_load`, `booter_load-tu116`, `gsp_tu116.bin`) to `GSP_INIT_DONE`",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M4.1",
+      "milestone": "M4",
+      "title": "Implement `NVDATuringFramebuffer` (`IOFramebuffer`) with Linear BAR1 Scanout",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M4.2",
+      "milestone": "M4",
+      "title": "Port `nvidia-modeset` (`NVKMS`) OS Layer & Initialize `NVDisplay 3.0` Channels (`0xc57d` / `0xc57e`)",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M4.3",
+      "milestone": "M4",
+      "title": "Enable Physical HDMI/DP Modesetting, EDID Hotplug, VBlank IRQs & Hardware Cursor (`0xc57a`)",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M5.1",
+      "milestone": "M5",
+      "title": "Implement GMMU Virtual Address Space & `TURING_CHANNEL_GPFIFO_A` (`0xc46f`) Allocation",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M5.2",
+      "milestone": "M5",
+      "title": "Bring up Async DMA Copy Engine (`0xc5b5`) & 2D Engine (`0x902d`) with `nvturing-test-dma`",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M5.3",
+      "milestone": "M5",
+      "title": "Implement `NVDATuringAccelerator` (`IOGraphicsAccelerator2`) Skeleton & `IOSurface` Backing",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M6.1",
+      "milestone": "M6",
+      "title": "Port Mesa `NVK` & `NAK` (`SM_75`) Vulkan Driver to `NVDATuringUserClient` (`libvulkan_nvturing.dylib`)",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M6.2",
+      "milestone": "M6",
+      "title": "Layer MoltenVK / Metal Bridge for Hardware 3D & Compute Dispatch on 24 SMs",
+      "status": "todo",
+      "note": ""
+    }
+  ],
+  "hardware_matrix": [
+    {
+      "key": "PCIE",
+      "subsystem": "PCIe Config Space",
+      "target": "Vendor 0x10de, Device 0x2182",
+      "linux": "pending",
+      "macos": "pending",
+      "notes": "`ioreg -l -p IODeviceTree | grep 2182`"
+    },
+    {
+      "key": "BAR0",
+      "subsystem": "BAR0 MMIO Mapping",
+      "target": "16 MB @ PCI Offset 0x10",
+      "linux": "pending",
+      "macos": "pending",
+      "notes": "Read `NV_PMC_BOOT_0` (`0x000000`) == `0x168000a1`"
+    },
+    {
+      "key": "BAR1",
+      "subsystem": "BAR1 VRAM Aperture",
+      "target": "256 MB+ @ PCI Offset 0x14",
+      "linux": "pending",
+      "macos": "pending",
+      "notes": "Write/Read pattern via `IODeviceMemory`"
+    },
+    {
+      "key": "BAR3",
+      "subsystem": "BAR3 Instance Mem",
+      "target": "32 MB @ PCI Offset 0x1C",
+      "linux": "pending",
+      "macos": "pending",
+      "notes": "RAMIN page directory allocation"
+    },
+    {
+      "key": "VBIOS",
+      "subsystem": "VBIOS & DCB 4.1",
+      "target": "NV_PROM (0x300000)",
+      "linux": "pending",
+      "macos": "pending",
+      "notes": "Parse `0x55AA`, `BIT`, connector table"
+    },
+    {
+      "key": "THERM",
+      "subsystem": "Thermals & Clocks",
+      "target": "NV_THERM (0x020000)",
+      "linux": "pending",
+      "macos": "pending",
+      "notes": "Read GPU die temp (\u00b0C) via `nvturing-ctl`"
+    },
+    {
+      "key": "MSI",
+      "subsystem": "MSI / MSI-X IRQ",
+      "target": "NV_PMC_INTR_0 / IOFilterInterruptEventSource",
+      "linux": "pending",
+      "macos": "pending",
+      "notes": "Receive timer/software interrupt in kext"
+    },
+    {
+      "key": "SEC2",
+      "subsystem": "SEC2 / Falcon Boot",
+      "target": "acr_ucode_load + booter_load-tu116",
+      "linux": "pending",
+      "macos": "pending",
+      "notes": "WPR2 region locked, GSP released from reset"
+    },
+    {
+      "key": "GSP",
+      "subsystem": "GSP RISC-V Runtime",
+      "target": "gsp_tu116.bin RPC Queue",
+      "linux": "pending",
+      "macos": "pending",
+      "notes": "`NV_VGPU_MSG_EVENT_GSP_INIT_DONE` received"
+    },
+    {
+      "key": "NVDISP",
+      "subsystem": "NVDisplay 3.0 Core",
+      "target": "TURING_DISP_CORE_CHANNEL_A (0xc57d)",
+      "linux": "pending",
+      "macos": "pending",
+      "notes": "Modeset HDMI/DP output to 1080p60"
+    },
+    {
+      "key": "CURSOR",
+      "subsystem": "Hardware Cursor",
+      "target": "TURING_DISP_CURSOR_CHANNEL_A (0xc57a)",
+      "linux": "pending",
+      "macos": "pending",
+      "notes": "`IOFramebuffer::setCursorImage`"
+    },
+    {
+      "key": "GPFIFO",
+      "subsystem": "GPFIFO Ring",
+      "target": "TURING_CHANNEL_GPFIFO_A (0xc46f)",
+      "linux": "pending",
+      "macos": "pending",
+      "notes": "Doorbell ring + `NOP` semaphore release"
+    },
+    {
+      "key": "CE",
+      "subsystem": "DMA Copy Engine",
+      "target": "TURING_DMA_COPY_A (0xc5b5)",
+      "linux": "pending",
+      "macos": "pending",
+      "notes": "Async Sysmem -> VRAM DMA > 8 GB/s"
+    },
+    {
+      "key": "TWOD",
+      "subsystem": "2D Blit Engine",
+      "target": "FERMI_TWOD_A (0x902d)",
+      "linux": "pending",
+      "macos": "pending",
+      "notes": "Surface blit & GOB block-linear conversion"
+    },
+    {
+      "key": "SM3D",
+      "subsystem": "3D / Compute SMs",
+      "target": "TURING_A (0xc597) / 0xc5c0",
+      "linux": "pending",
+      "macos": "pending",
+      "notes": "NVK shader dispatch on 24 SMs (1,536 cores)"
+    }
+  ],
+  "logs": [
+    {
+      "date": "2026-11-16",
+      "title": "Project Kickoff & Architecture Specification",
+      "items": [
+        "Created `nv-turing-macos` repository on Forgejo (`https://git.example.com/user/nv-turing-macos`).",
+        "Defined 7-milestone (20-week) roadmap targeting **NVIDIA GeForce GTX 1660 Ti (`TU116`, `10de:2182`)** on Proxmox host `pve` (`100.64.0.124`, AMD Ryzen 5 5500).",
+        "Added `tasks.json` + `scripts/track.py` git-native tracker and `scripts/fetch_references.sh` for high-capacity build machines."
+      ]
+    }
+  ]
+}

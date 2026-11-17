@@ -1,119 +1,237 @@
 #!/usr/bin/env python3
 """
-track.py — CLI Progress & Milestone Tracker for nv-turing-macos
+track.py — Git-Native & Forgejo Progress Tracker for nv-turing-macos
 
-Queries and updates Milestones and Issues on the homelab Forgejo instance
-(default: https://git.example.com/api/v1/repos/user/nv-turing-macos).
+Tracks all 7 Milestones (M0-M6), 22 Engineering Tasks (M0.1-M6.2), and the
+15-point TU116 Hardware Bring-Up Matrix in `tasks.json`, and automatically
+regenerates `PROGRESS.md` when tasks or hardware items are updated.
 
 Usage:
   python3 scripts/track.py status
-  python3 scripts/track.py issues [--milestone M0]
-  python3 scripts/track.py close <issue_number> [--comment "Verified on pve"]
+  python3 scripts/track.py tasks [--milestone M0]
+  python3 scripts/track.py done M0.1 --note "Bound 10de:2182 to vfio-pci on pve"
+  python3 scripts/track.py hw BAR0 --linux pass --macos pass --note "PMC_BOOT_0=0x168000a1"
 """
 
 import argparse
+import datetime
 import json
-import os
-import sys
-import urllib.request
-import urllib.error
+from pathlib import Path
 
-DEFAULT_URLS = [
-    os.environ.get("FORGEJO_URL", "").rstrip("/"),
-    "http://192.168.1.32:3000",
-    "https://git.example.com",
-]
-REPO = os.environ.get("FORGEJO_REPO", "user/nv-turing-macos")
-TOKEN = os.environ.get("FORGEJO_TOKEN", "")
+ROOT_DIR = Path(__file__).resolve().parent.parent
+TASKS_FILE = ROOT_DIR / "tasks.json"
+PROGRESS_FILE = ROOT_DIR / "PROGRESS.md"
 
 
-def api_request(path: str, method: str = "GET", payload: dict | None = None):
-    headers = {"Accept": "application/json"}
-    if TOKEN:
-        headers["Authorization"] = f"token {TOKEN}"
-    data = None
-    if payload is not None:
-        data = json.dumps(payload).encode("utf-8")
-        headers["Content-Type"] = "application/json"
+def load_data() -> dict:
+    return json.loads(TASKS_FILE.read_text(encoding="utf-8"))
 
-    last_err = None
-    for base in [u for u in DEFAULT_URLS if u]:
-        url = f"{base}/api/v1/repos/{REPO}{path}"
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
-        try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except Exception as e:
-            last_err = e
-            continue
-    raise RuntimeError(f"Could not reach Forgejo API ({last_err})")
+
+def save_data(data: dict):
+    data["last_updated"] = datetime.date.today().isoformat()
+    TASKS_FILE.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    render_progress_md(data)
+
+
+def render_progress_md(data: dict):
+    lines = [
+        "# Project Progress & Bring-Up Tracker (`nv-turing-macos`)",
+        "",
+        f"> **Last Updated:** {data['last_updated']}",
+        f"> **Current Active Milestone:** **{data['active_milestone']}**",
+        f"> **Repository URL:** `https://git.example.com/user/nv-turing-macos` (`https://git.example.com/user/nv-turing-macos`)",
+        "",
+        "---",
+        "",
+        "## 1. Milestone Progress Dashboard",
+        "",
+        "| ID | Milestone | Target Weeks | Tasks Done | Progress | Status |",
+        "| :--- | :--- | :---: | :---: | :---: | :--- |",
+    ]
+
+    total_tasks = 0
+    total_done = 0
+    for ms in data["milestones"]:
+        mid = ms["id"]
+        tasks = [t for t in data["tasks"] if t["milestone"] == mid]
+        done = sum(1 for t in tasks if t["status"] == "done")
+        count = len(tasks)
+        total_tasks += count
+        total_done += done
+        pct = int((done / count) * 100) if count else 0
+        bar = "█" * (pct // 10) + "░" * (10 - (pct // 10))
+        if done == count and count > 0:
+            state = "✅ Complete"
+        elif done > 0 or ms["status"] == "in_progress":
+            state = "🟡 In Progress"
+        else:
+            state = "⚪ Planned"
+        lines.append(
+            f"| **{mid}** | {ms['title']} | {ms['weeks']} | `{done} / {count}` | `{bar} {pct}%` | {state} |"
+        )
+
+    overall_pct = int((total_done / total_tasks) * 100) if total_tasks else 0
+    lines.extend([
+        "",
+        f"**Overall Completion:** `{total_done} / {total_tasks}` tasks (`{overall_pct}%`)",
+        "",
+        "---",
+        "",
+        "## 2. Detailed Milestone Task Checklist",
+        "",
+    ])
+
+    for ms in data["milestones"]:
+        mid = ms["id"]
+        lines.append(f"### {mid}: {ms['title']} ({ms['weeks']})")
+        lines.append(f"*Exit Gate:* {ms['gate']}")
+        lines.append("")
+        for t in [x for x in data["tasks"] if x["milestone"] == mid]:
+            chk = "x" if t["status"] == "done" else " "
+            note = f" — *{t['note']}*" if t.get("note") else ""
+            lines.append(f"- [{chk}] **`{t['id']}`** {t['title']}{note}")
+        lines.append("")
+
+    lines.extend([
+        "---",
+        "",
+        "## 3. Hardware Bring-Up Verification Matrix (`TU116` / GTX 1660 Ti)",
+        "",
+        "| Key | Subsystem | Register / Class / Firmware | Linux VFIO | macOS XNU (`NVDATuring`) | Notes / Verification |",
+        "| :--- | :--- | :--- | :---: | :---: | :--- |",
+    ])
+
+    badge = {"pending": "⬜ Pending", "wip": "🟡 WIP", "pass": "✅ Pass", "fail": "❌ Fail"}
+    for hw in data["hardware_matrix"]:
+        l_state = badge.get(hw["linux"], hw["linux"])
+        m_state = badge.get(hw["macos"], hw["macos"])
+        lines.append(
+            f"| `{hw['key']}` | **{hw['subsystem']}** | `{hw['target']}` | {l_state} | {m_state} | {hw['notes']} |"
+        )
+
+    lines.extend([
+        "",
+        "---",
+        "",
+        "## 4. CLI Progress Tracking Commands",
+        "",
+        "Update tasks and hardware bring-up status from any workstation using `scripts/track.py` (automatically updates `tasks.json` and regenerates `PROGRESS.md`):",
+        "",
+        "```bash",
+        "# Show live milestone & task summary:",
+        "python3 scripts/track.py status",
+        "",
+        "# List all tasks (or filter by milestone M0..M6):",
+        "python3 scripts/track.py tasks --milestone M0",
+        "",
+        "# Mark a task as completed with a verification note:",
+        "python3 scripts/track.py done M0.1 --note \"Bound 10de:2182 and 10de:1aeb to vfio-pci on pve\"",
+        "",
+        "# Update a hardware matrix row:",
+        "python3 scripts/track.py hw BAR0 --linux pass --macos pass --note \"PMC_BOOT_0 = 0x168000a1 verified\"",
+        "```",
+        "",
+        "---",
+        "",
+        "## 5. Engineering Log",
+        "",
+    ])
+
+    for entry in data.get("logs", []):
+        lines.append(f"### {entry['date']} — {entry['title']}")
+        for bullet in entry["items"]:
+            lines.append(f"- {bullet}")
+        lines.append("")
+
+    PROGRESS_FILE.write_text("\n".join(lines), encoding="utf-8")
 
 
 def cmd_status(_args):
-    milestones = api_request("/milestones?state=all&limit=50")
-    milestones.sort(key=lambda m: m.get("id", 0))
-    print(f"\n=== nv-turing-macos Milestone Status ({REPO}) ===\n")
-    print(f"{'ID':<4} {'Milestone':<56} {'Progress':<12} {'Bar'}")
-    print("-" * 92)
-    total_open = 0
-    total_closed = 0
-    for m in milestones:
-        open_i = m.get("open_issues", 0)
-        closed_i = m.get("closed_issues", 0)
-        total = open_i + closed_i
-        total_open += open_i
-        total_closed += closed_i
-        pct = int((closed_i / total) * 100) if total else 0
-        filled = pct // 10
-        bar = "█" * filled + "░" * (10 - filled)
-        title = m.get("title", "")[:54]
-        print(f"#{m['id']:<3} {title:<56} {closed_i}/{total:<2} ({pct:>3}%)  [{bar}]")
-    grand = total_open + total_closed
-    gpct = int((total_closed / grand) * 100) if grand else 0
-    print("-" * 92)
-    print(f"Total Tasks Completed: {total_closed} / {grand} ({gpct}%)\n")
+    data = load_data()
+    print(f"\n=== nv-turing-macos Milestone Status (Updated: {data['last_updated']}) ===\n")
+    print(f"{'ID':<4} {'Milestone':<52} {'Weeks':<11} {'Progress':<12} {'Bar'}")
+    print("-" * 96)
+    total_done = 0
+    total_all = 0
+    for ms in data["milestones"]:
+        mid = ms["id"]
+        tasks = [t for t in data["tasks"] if t["milestone"] == mid]
+        done = sum(1 for t in tasks if t["status"] == "done")
+        cnt = len(tasks)
+        total_done += done
+        total_all += cnt
+        pct = int((done / cnt) * 100) if cnt else 0
+        bar = "█" * (pct // 10) + "░" * (10 - (pct // 10))
+        print(f"{mid:<4} {ms['title'][:50]:<52} {ms['weeks']:<11} {done}/{cnt:<2} ({pct:>3}%)  [{bar}]")
+    gpct = int((total_done / total_all) * 100) if total_all else 0
+    print("-" * 96)
+    print(f"Total Tasks Completed: {total_done} / {total_all} ({gpct}%)\n")
 
 
-def cmd_issues(args):
-    issues = api_request("/issues?state=all&type=issues&limit=100")
-    issues.sort(key=lambda i: i.get("number", 0))
-    print(f"\n=== nv-turing-macos Task Issues ({len(issues)} total) ===\n")
-    for issue in issues:
-        ms = (issue.get("milestone") or {}).get("title", "No Milestone")
-        if args.milestone and args.milestone.lower() not in ms.lower():
+def cmd_tasks(args):
+    data = load_data()
+    print()
+    for t in data["tasks"]:
+        if args.milestone and t["milestone"].lower() != args.milestone.lower():
             continue
-        state = "✅ DONE" if issue.get("state") == "closed" else "⬜ OPEN"
-        num = issue.get("number")
-        title = issue.get("title")
-        print(f"  #{num:<3} [{state}] {title}  ({ms.split(':')[0]})")
+        icon = "✅" if t["status"] == "done" else ("🟡" if t["status"] == "in_progress" else "⬜")
+        note = f" ({t['note']})" if t.get("note") else ""
+        print(f"  {icon} [{t['id']}] {t['title']}{note}")
     print()
 
 
-def cmd_close(args):
-    if not TOKEN:
-        print("Error: Set FORGEJO_TOKEN=<token> to modify issues.", file=sys.stderr)
-        sys.exit(1)
-    if args.comment:
-        api_request(f"/issues/{args.issue}/comments", method="POST", payload={"body": args.comment})
-    res = api_request(f"/issues/{args.issue}", method="PATCH", payload={"state": "closed"})
-    print(f"[✓] Closed Issue #{res['number']}: {res['title']}")
+def cmd_done(args):
+    data = load_data()
+    for t in data["tasks"]:
+        if t["id"].lower() == args.task_id.lower():
+            t["status"] = args.state
+            if args.note:
+                t["note"] = args.note
+            save_data(data)
+            print(f"[✓] Updated {t['id']} -> {args.state} and regenerated PROGRESS.md")
+            return
+    raise SystemExit(f"Task ID '{args.task_id}' not found.")
+
+
+def cmd_hw(args):
+    data = load_data()
+    for hw in data["hardware_matrix"]:
+        if hw["key"].lower() == args.key.lower():
+            if args.linux:
+                hw["linux"] = args.linux
+            if args.macos:
+                hw["macos"] = args.macos
+            if args.note:
+                hw["notes"] = args.note
+            save_data(data)
+            print(f"[✓] Updated hardware row '{hw['key']}' and regenerated PROGRESS.md")
+            return
+    raise SystemExit(f"Hardware key '{args.key}' not found.")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Track nv-turing-macos progress on Forgejo")
+    parser = argparse.ArgumentParser(description="nv-turing-macos Progress Tracker")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_status = sub.add_parser("status", help="Show milestone completion summary")
     p_status.set_defaults(func=cmd_status)
 
-    p_issues = sub.add_parser("issues", help="List all task issues")
-    p_issues.add_argument("--milestone", "-m", help="Filter by milestone prefix (e.g. M0, M1)")
-    p_issues.set_defaults(func=cmd_issues)
+    p_tasks = sub.add_parser("tasks", help="List tasks")
+    p_tasks.add_argument("--milestone", "-m", help="Filter by milestone ID (M0..M6)")
+    p_tasks.set_defaults(func=cmd_tasks)
 
-    p_close = sub.add_parser("close", help="Close an issue with an optional verification comment")
-    p_close.add_argument("issue", type=int, help="Issue number")
-    p_close.add_argument("--comment", "-c", help="Verification comment to post before closing")
-    p_close.set_defaults(func=cmd_close)
+    p_done = sub.add_parser("done", help="Mark a task done/in_progress/todo")
+    p_done.add_argument("task_id", help="Task ID (e.g. M0.1)")
+    p_done.add_argument("--state", default="done", choices=["todo", "in_progress", "done"])
+    p_done.add_argument("--note", "-n", help="Verification note")
+    p_done.set_defaults(func=cmd_done)
+
+    p_hw = sub.add_parser("hw", help="Update a hardware verification matrix row")
+    p_hw.add_argument("key", help="Subsystem key (e.g. PCIE, BAR0, GSP, NVDISP)")
+    p_hw.add_argument("--linux", choices=["pending", "wip", "pass", "fail"])
+    p_hw.add_argument("--macos", choices=["pending", "wip", "pass", "fail"])
+    p_hw.add_argument("--note", "-n", help="Verification note")
+    p_hw.set_defaults(func=cmd_hw)
 
     args = parser.parse_args()
     args.func(args)
