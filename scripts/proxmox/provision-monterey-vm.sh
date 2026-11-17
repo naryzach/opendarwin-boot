@@ -56,8 +56,14 @@ qm create "${VMID}" \
 qm set "${VMID}" --efidisk0 "${STORAGE}:1,efitype=4m,pre-enrolled-keys=0"
 qm set "${VMID}" --virtio0 "${STORAGE}:128,cache=unsafe,discard=on,iothread=1"
 
-# Attach OpenCore EFI + macOS Monterey Recovery (fetched via macrecovery, no Mac required)
-qm set "${VMID}" --args "-device isa-applesmc,osk=\"ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc\" -smbios type=2 -device usb-kbd,bus=ehci.0,port=2 -global nec-usb-xhci.msi=off -global ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off -cpu Cascadelake-Server,vendor=GenuineIntel,+invtsc,-pcid,-hle,-rtm,+avx2,+fma,+bmi1,+bmi2,+aes,+ssse3,+sse4.2,+popcnt,vmware-cpuid-freq=on -drive if=none,id=opencore,format=raw,file=${OPENCORE_IMG} -device ide-hd,bus=ahci0.0,drive=opencore -drive if=none,id=recovery,format=raw,file=${RECOVERY_IMG} -device ide-hd,bus=ahci0.1,drive=recovery"
+# Import OpenCore EFI & macOS Monterey Recovery (fetched via macrecovery, no Mac required)
+qm importdisk "${VMID}" "${OPENCORE_IMG}" "${STORAGE}"
+qm importdisk "${VMID}" "${RECOVERY_IMG}" "${STORAGE}"
+qm set "${VMID}" --sata0 "${STORAGE}:vm-${VMID}-disk-2,cache=unsafe,ssd=1"
+qm set "${VMID}" --sata1 "${STORAGE}:vm-${VMID}-disk-3,cache=unsafe,ssd=1"
+qm set "${VMID}" --boot "order=sata0;virtio0"
+
+qm set "${VMID}" --args '-device isa-applesmc,osk="ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc" -smbios type=2 -device usb-kbd,bus=ehci.0,port=2 -global nec-usb-xhci.msi=off -global ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off -cpu Cascadelake-Server,vendor=GenuineIntel,+invtsc,-pcid,-hle,-rtm,+avx2,+fma,+bmi1,+bmi2,+aes,+ssse3,+sse4.2,+popcnt,vmware-cpuid-freq=on'
 
 echo "[*] VM ${VMID} created without hostpci0 attached yet (safe to install Monterey over noVNC)."
 echo "[*] Once Monterey is installed & pve-vfio-toggle.sh vfio --stop-gpu-lxc has been run, attach GPU with:"
