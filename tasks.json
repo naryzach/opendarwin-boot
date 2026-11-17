@@ -99,8 +99,8 @@
       "id": "M0.2",
       "milestone": "M0",
       "title": "Fetch macOS Monterey (`12.7.x`) base recovery via `macrecovery` (no Mac needed) & provision `macos-turing-dev` VM on `pve`",
-      "status": "todo",
-      "note": ""
+      "status": "in_progress",
+      "note": "Created VM 210 (macos-turing-dev), booted OpenCore + Monterey Recovery, formatted Macintosh HD (APFS), and started macOS Monterey install"
     },
     {
       "id": "M0.3",

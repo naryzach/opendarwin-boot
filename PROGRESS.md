@@ -33,7 +33,7 @@
 *Exit Gate:* `ioreg -l` inside macOS Monterey shows `pci10de,2182` & `pci10de,1aeb`; unsigned test kext loads & logs via serial
 
 - [ ] **`M0.1`** Build dynamic `pve-vfio-toggle.sh` (preserving LXC 201 `gpu`), verify IOMMU Group 9 & dump clean 1660 Ti VBIOS ROM
-- [ ] **`M0.2`** Fetch macOS Monterey (`12.7.x`) base recovery via `macrecovery` (no Mac needed) & provision `macos-turing-dev` VM on `pve`
+- [ ] **`M0.2`** Fetch macOS Monterey (`12.7.x`) base recovery via `macrecovery` (no Mac needed) & provision `macos-turing-dev` VM on `pve` — *Created VM 210 (macos-turing-dev), booted OpenCore + Monterey Recovery, formatted Macintosh HD (APFS), and started macOS Monterey install*
 - [ ] **`M0.3`** Configure OpenCore `config.plist`, XNU Serial Console (`serial=3`), SIP Disable (`EF0F0000`) & Monterey KDK
 - [ ] **`M0.4`** Set up Reference Linux VFIO VM & QEMU BAR0 MMIO Trace Harness (`trace:vfio_region_*`)
 

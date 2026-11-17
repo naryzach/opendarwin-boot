@@ -1,0 +1,56 @@
+{
+  "schema_version": "0.1.0",
+  "architectures": [
+    {
+      "family": "NVIDIA Turing (TU116)",
+      "vendor_id": "0x10de",
+      "device_ids": ["0x2182"],
+      "marketing_names": ["GeForce GTX 1660 Ti"],
+      "chip_id": "0x168000a1",
+      "gsp_firmware": "gsp_tu116.bin",
+      "booter_load": "booter_load-tu116",
+      "display_class": "0xc57d",
+      "gpfifo_class": "0xc46f",
+      "copy_engine_class": "0xc5b5",
+      "graphics_3d_class": "0xc597",
+      "compute_class": "0xc5c0",
+      "nak_isa": "SM_75",
+      "driver_kext": "NVDATuring.kext",
+      "status": "active_primary_target"
+    },
+    {
+      "family": "NVIDIA Turing (TU102/TU104/TU106)",
+      "vendor_id": "0x10de",
+      "device_ids": ["0x1e04", "0x1e84", "0x1f08"],
+      "marketing_names": ["GeForce RTX 2080 Ti", "GeForce RTX 2070 Super", "GeForce RTX 2060"],
+      "gsp_firmware": "gsp_tu10x.bin",
+      "display_class": "0xc57d",
+      "gpfifo_class": "0xc46f",
+      "graphics_3d_class": "0xc597",
+      "compute_class": "0xc5c0",
+      "nak_isa": "SM_75",
+      "driver_kext": "NVDATuring.kext",
+      "status": "planned_track2"
+    },
+    {
+      "family": "NVIDIA Ampere (GA10x)",
+      "vendor_id": "0x10de",
+      "device_ids": ["0x2204", "0x2484"],
+      "marketing_names": ["GeForce RTX 3090", "GeForce RTX 3070"],
+      "gsp_firmware": "gsp_ga10x.bin",
+      "nak_isa": "SM_86",
+      "driver_kext": "NVDAAmpere.kext",
+      "status": "planned_track2"
+    },
+    {
+      "family": "NVIDIA Blackwell / Ada (AD10x/GB20x)",
+      "vendor_id": "0x10de",
+      "device_ids": ["0x2684", "0x2c05"],
+      "marketing_names": ["GeForce RTX 4090", "GeForce RTX 5070 Ti"],
+      "gsp_firmware": "gsp_ad10x.bin",
+      "nak_isa": "SM_89+",
+      "driver_kext": "OpenDarwinNV.kext",
+      "status": "planned_track2"
+    }
+  ]
+}
