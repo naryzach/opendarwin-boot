@@ -1,0 +1,23 @@
+# Reference source trees and binary extractions (fetched via scripts/fetch_references.sh)
+references/
+*.pkg
+*.dmg
+*.iso
+*.rom
+*.bin
+
+# Xcode / macOS kext build outputs
+build/
+DerivedData/
+*.build/
+*.kext/
+*.dSYM/
+*.o
+*.a
+*.dylib
+
+# OS / Editor files
+.DS_Store
+*.swp
+.vscode/
+.idea/
