@@ -1,322 +1,896 @@
 {
   "last_updated": "2026-11-17",
-  "active_milestone": "M0 & M1 \u2014 Proxmox Monterey Harness, Dynamic VFIO & Reference RE",
+  "active_milestone": "M4.2 (Proxmox Monterey PoC), M1.1-M1.2 (odb-probe/fetch) & M2.1 (NVDATuring.kext)",
+  "pillars": [
+    {
+      "id": "L1",
+      "title": "Frictionless Universal Boot-Drive & Provisioning App",
+      "summary": "Zero-Mac hardware profiler, Apple CDN installer fetcher, OpenCore/ACPI synthesizer, Rufus-style raw disk flasher & Tauri Studio GUI"
+    },
+    {
+      "id": "L2",
+      "title": "Full Open-Source Driver Stack for All Computers & Peripherals",
+      "summary": "NVDATuring.kext (GTX 1660 Ti) -> Multi-GPU (Ampere/Ada/Blackwell, AMD RDNA3/4, Intel Arc/Xe) + Wi-Fi 6E/7, 2.5G/10G NIC, Audio, NVMe & USB4"
+    },
+    {
+      "id": "L3",
+      "title": "Rebuilding macOS Binaries for Native Newest macOS on Intel/AMD",
+      "summary": "Automated Ghidra/LLVM RE farm on Ryan-i9, Darwin OSS source builder, Mach-O slice relinker, #UD AVX-512/AMD MSR emulator & offline KC/DSC builder"
+    },
+    {
+      "id": "L4",
+      "title": "Bootloader Installation, Multi-OS Dual-Booting & VM Support",
+      "summary": "Non-destructive partitioner/ESP manager, boot-loop watchdog, turnkey Proxmox/QEMU/WSL2 exporter, Looking Glass IVSHMEM display & HIL CI farm"
+    }
+  ],
   "milestones": [
     {
-      "id": "M0",
-      "title": "Proxmox Testbed, Dynamic VFIO & Monterey Harness",
+      "id": "M1.1",
+      "pillar": "L1",
+      "title": "Deep Hardware Telemetry & Compatibility Solver (`odb-probe` & `odb-solver`)",
+      "weeks": "Weeks 1-5",
+      "target_date": "2026-12-22",
+      "status": "in_progress",
+      "gate": "`odb-probe` & `odb-solver` emit validated `HardwareProfile.json` + `BuildPlan.json` on Windows (`Ryan-i9`) and Linux (`pve`)"
+    },
+    {
+      "id": "M1.2",
+      "pillar": "L1",
+      "title": "Zero-Mac Apple CDN Installer & SDK Acquisition Engine (`odb-fetch`)",
+      "weeks": "Weeks 2-6",
+      "target_date": "2026-12-29",
+      "status": "in_progress",
+      "gate": "Downloads & verifies both Recovery (`BaseSystem.dmg`) and offline full installers (`SharedSupport.dmg`) + KDKs on Windows/Linux"
+    },
+    {
+      "id": "M1.3",
+      "pillar": "L1",
+      "title": "Automated OpenCore, ACPI SSDT & Kext Synthesizer (`odb-synth`)",
+      "weeks": "Weeks 4-9",
+      "target_date": "2027-01-19",
+      "status": "planned",
+      "gate": "Synthesizes complete `EFI/` folder with host-specific AML SSDTs and `config.plist` passing `ocvalidate` with zero warnings"
+    },
+    {
+      "id": "M1.4",
+      "pillar": "L1",
+      "title": "Rufus-Grade Raw Disk Imager, Tauri Studio GUI & Post-Boot `odb-setup`",
+      "weeks": "Weeks 6-12",
+      "target_date": "2027-02-09",
+      "status": "planned",
+      "gate": "Desktop GUI scans PC, builds EFI, flashes verified GPT/FAT32/HFS+ USB or `.img`, and runs `odb-setup` post-boot"
+    },
+    {
+      "id": "M2.1",
+      "pillar": "L2",
+      "title": "NVIDIA Turing (`TU116` / GTX 1660 Ti) Full Bring-Up (`NVDATuring.kext`)",
+      "weeks": "Weeks 3-18",
+      "target_date": "2027-03-23",
+      "status": "in_progress",
+      "gate": "`NVDATuring.kext` boots GSP (`gsp_tu116.bin`), drives `NVDisplay 3.0` `IOFramebuffer`, and executes GPFIFO/DMA + `NVK`/`MoltenVK` 3D/Compute"
+    },
+    {
+      "id": "M2.2",
+      "pillar": "L2",
+      "title": "Multi-GPU Generalization (`OpenDarwinNV.kext` \u2014 Ampere, Ada, Blackwell)",
+      "weeks": "Weeks 16-26",
+      "target_date": "2027-05-18",
+      "status": "planned",
+      "gate": "Unified XNU NVRM/GSP/NVKMS/NVK stack supports Turing, Ampere, Ada, and Blackwell (`RTX 5070 Ti` `10de:2c05`)"
+    },
+    {
+      "id": "M2.3",
+      "pillar": "L2",
+      "title": "Unsupported AMD (`RDNA3`/`RDNA4` & Ryzen APU) and Intel (`Arc`/`Xe`) Graphics",
+      "weeks": "Weeks 24-40",
+      "target_date": "2027-08-24",
+      "status": "planned",
+      "gate": "`IOFramebuffer` + Mesa `RADV`/`ANV` Vulkan-to-Metal bridges run hardware-accelerated desktop & 3D on RDNA3/4 and Intel Xe/Arc"
+    },
+    {
+      "id": "M2.4",
+      "pillar": "L2",
+      "title": "Universal Peripheral, Wi-Fi 6E/7, 2.5G/10G NIC, Audio & NVMe Suite",
+      "weeks": "Weeks 16-28",
+      "target_date": "2027-06-01",
+      "status": "planned",
+      "gate": "Out-of-the-box networking (`I225`/`RTL8125`/`AX210`/`BE200`), auto-synthesized `ALC*`/HDMI audio, and NVMe quirk fixes"
+    },
+    {
+      "id": "M3.1",
+      "pillar": "L3",
+      "title": "Automated XNU, Kext & `dyld_shared_cache` RE & Diff Farm (`Ryan-i9`)",
+      "weeks": "Weeks 1-4",
+      "target_date": "2026-12-15",
+      "status": "in_progress",
+      "gate": "Complete `OS_INTERFACE_MAP.md` + automated vtable/symbol diff database across macOS 10.13, 12, 13, 14, 15, and 16+"
+    },
+    {
+      "id": "M3.2",
+      "pillar": "L3",
+      "title": "Darwin OSS Source Rebuilder & Mach-O Removed-Slice Relinker",
+      "weeks": "Weeks 18-30",
+      "target_date": "2027-06-15",
+      "status": "planned",
+      "gate": "Rebuilds `xnu`/`IOGraphics` for Intel/AMD and transplants/relinks stripped `x86_64` slices into newer macOS releases"
+    },
+    {
+      "id": "M3.3",
+      "pillar": "L3",
+      "title": "Kernel `#UD` ISA Emulator (`AVX-512`/AMD MSR) & Apple Silicon/ANE Shims",
+      "weeks": "Weeks 22-36",
+      "target_date": "2027-07-27",
+      "status": "planned",
+      "gate": "`OpenDarwinCPU.kext` emulates missing SIMD instructions & AMD MSRs in-kernel; `OpenDarwinANE` routes CoreML/ANE to GPU compute"
+    },
+    {
+      "id": "M3.4",
+      "pillar": "L3",
+      "title": "Offline Kernel Collection (`.kc`) & `dyld_shared_cache` Rebuilder",
+      "weeks": "Weeks 12-18",
+      "target_date": "2027-03-23",
+      "status": "planned",
+      "gate": "`crates/odb-kc` parses and patches `MH_FILESET` `.kc` collections and shared caches offline on Windows/Linux"
+    },
+    {
+      "id": "M4.1",
+      "pillar": "L4",
+      "title": "Intelligent Bootloader Manager, Safe Dual-Boot & Watchdog (`odb-bootmgr`)",
+      "weeks": "Weeks 10-15",
+      "target_date": "2027-03-02",
+      "status": "planned",
+      "gate": "Resizes partitions non-destructively, coexists with Windows/Linux ESPs, syncs UTC RTC, and auto-recovers from boot loops"
+    },
+    {
+      "id": "M4.2",
+      "pillar": "L4",
+      "title": "Proxmox Monterey PoC (`VM 210`) & 1-Click Hypervisor Appliance Exporter",
       "weeks": "Weeks 1-2",
+      "target_date": "2026-12-01",
       "status": "in_progress",
-      "gate": "`ioreg -l` inside macOS Monterey shows `pci10de,2182` & `pci10de,1aeb`; unsigned test kext loads & logs via serial"
+      "gate": "Proxmox VM 210 boots macOS Monterey with VFIO GTX 1660 Ti (`pci10de,2182`) & serial/KDK debugging; `odb-vm` automates export"
     },
     {
-      "id": "M1",
-      "title": "Reference Corpus, Symbol Mapping & Clean-Room RE",
-      "weeks": "Weeks 3-4",
-      "status": "in_progress",
-      "gate": "Complete class/vtable specification mapping `NVRM` calls to XNU `IOPCIDevice`, `IOFramebuffer`, and `IOAcceleratorFamily2`"
-    },
-    {
-      "id": "M2",
-      "title": "Skeleton Kext, PCIe BAR Bring-Up & VBIOS Extraction",
-      "weeks": "Weeks 5-7",
+      "id": "M4.3",
+      "pillar": "L4",
+      "title": "Paravirtualized Display (`Looking Glass` IVSHMEM) & `VirtIO-FS` Shared I/O",
+      "weeks": "Weeks 14-20",
+      "target_date": "2027-04-06",
       "status": "planned",
-      "gate": "Kext reads `PMC_BOOT_0 == 0x168000a1` (TU116), parses DCB/connector tables from VBIOS, and maps BAR1 VRAM cleanly"
+      "gate": "60-120Hz low-latency desktop streaming via `IVSHMEM` without a physical monitor + zero-copy host folder sharing"
     },
     {
-      "id": "M3",
-      "title": "XNU OS Abstraction Layer & GSP Firmware Boot",
-      "weeks": "Weeks 8-11",
+      "id": "M4.4",
+      "pillar": "L4",
+      "title": "Automated Hardware-in-the-Loop (HIL) CI/CD Regression Farm",
+      "weeks": "Weeks 20-40",
+      "target_date": "2027-08-24",
       "status": "planned",
-      "gate": "TU116 GSP boots `gsp_tu116.bin` to `GSP_INIT_DONE` RPC message; clocks, thermals, and VRAM controller initialized"
-    },
-    {
-      "id": "M4",
-      "title": "Display Engine (`NVDisplay 3.0`) & `IOFramebuffer`",
-      "weeks": "Weeks 12-15",
-      "status": "planned",
-      "gate": "macOS `WindowServer` boots to desktop on physical HDMI/DP monitor (or BAR1 framebuffer) with mode switching & hardware cursor"
-    },
-    {
-      "id": "M5",
-      "title": "GPFIFO Channels, DMA Copy Engine & 2D Acceleration",
-      "weeks": "Weeks 16-18",
-      "status": "planned",
-      "gate": "Userland tool & WindowServer submit pushbuffers via GPFIFO; async DMA blits (>8 GB/s PCIe, >100 GB/s VRAM) pass verification"
-    },
-    {
-      "id": "M6",
-      "title": "3D / Compute Pipeline (`TURING_A`) & Metal/Vulkan Bridge",
-      "weeks": "Weeks 19-20+",
-      "status": "planned",
-      "gate": "Triangle render + compute shader dispatch executing on all 24 TU116 SMs from macOS userspace"
-    },
-    {
-      "id": "M7",
-      "title": "Multi-GPU Abstraction & Driver Matrix",
-      "weeks": "Track 2",
-      "status": "planned",
-      "gate": "Unified NVRM/GSP HAL & `gpu-catalog.json` build and probe Turing/Ampere/Ada PCI IDs"
-    },
-    {
-      "id": "M8",
-      "title": "Cross-Platform Hardware Profiler (`odb-probe`)",
-      "weeks": "Track 2",
-      "status": "planned",
-      "gate": "Generates validated `HardwareProfile.json` (CPUID, PCIe, ACPI, SMBIOS, EDID) on Windows & Linux"
-    },
-    {
-      "id": "M9",
-      "title": "Zero-Mac Installer Fetcher, OpenCore Synth & Rufus-Style Flasher",
-      "weeks": "Track 2",
-      "status": "planned",
-      "gate": "Fetches Apple BaseSystem/installer without a Mac, synthesizes OpenCore EFI, and flashes verified GPT/EFI boot disk"
-    },
-    {
-      "id": "M10",
-      "title": "OpenDarwinBoot Desktop App (Tauri / Rust)",
-      "weeks": "Track 2",
-      "status": "planned",
-      "gate": "Unified GUI walks from hardware scan to driver/EFI build and verified boot disk creation"
-    },
-    {
-      "id": "M11",
-      "title": "Post-Boot macOS Companion & Automated Setup (`odb-setup`)",
-      "weeks": "Track 2",
-      "status": "planned",
-      "gate": "First-boot app verifies hardware acceleration, installs GPU/device drivers, and runs 1-click software setup"
+      "gate": "Forgejo CI builds Rust/kext artifacts and runs automated snapshot-revert + serial verification tests on `pve` VM 210"
     }
   ],
   "tasks": [
     {
-      "id": "M0.1",
-      "milestone": "M0",
-      "title": "Build dynamic `pve-vfio-toggle.sh` (preserving LXC 201 `gpu`), verify IOMMU Group 9 & dump clean 1660 Ti VBIOS ROM",
-      "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M0.2",
-      "milestone": "M0",
-      "title": "Fetch macOS Monterey (`12.7.x`) base recovery via `macrecovery` (no Mac needed) & provision `macos-turing-dev` VM on `pve`",
+      "id": "S1.1.1",
+      "milestone": "M1.1",
+      "pillar": "L1",
+      "title": "Cross-platform CPUID, PCIe tree, BAR/ReBAR, IOMMU & USB port-map enumerator (`odb-probe`)",
       "status": "in_progress",
-      "note": "Created VM 210 (macos-turing-dev), booted OpenCore + Monterey Recovery, formatted Macintosh HD (APFS), and started macOS Monterey install"
+      "weeks": "Weeks 1-2",
+      "target_date": "2026-12-01",
+      "depends_on": [],
+      "kickoff": "Prototype `tools/odb-probe/odb_probe.py` tested on `Ryan-i9`; port core to Rust `crates/odb-probe`",
+      "hurdles": [
+        {
+          "issue": "Windows hides PCIe ACPI paths (_ADR / LocationStrings) in standard WMI queries",
+          "mitigation": "Query CfgMgr32 CM_Get_DevNode_PropertyW with DEVPKEY_Device_BiosDeviceName and DEVPKEY_Device_LocationPaths"
+        }
+      ],
+      "note": "Python prototype verified on Ryan-i9 (i9-9900K, Z390, RTX 5070 Ti 10de:2c05); Rust crate next"
     },
     {
-      "id": "M0.3",
-      "milestone": "M0",
-      "title": "Configure OpenCore `config.plist`, XNU Serial Console (`serial=3`), SIP Disable (`EF0F0000`) & Monterey KDK",
+      "id": "S1.1.2",
+      "milestone": "M1.1",
+      "pillar": "L1",
+      "title": "Raw firmware table extractor: ACPI (`DSDT`/`SSDT`/`MCFG`/`DMAR`), SMBIOS & monitor EDIDs",
       "status": "todo",
+      "weeks": "Weeks 2-3",
+      "target_date": "2026-12-08",
+      "depends_on": [
+        "S1.1.1"
+      ],
+      "kickoff": "Call Win32 GetSystemFirmwareTable('ACPI') & Linux /sys/firmware/acpi/tables in `crates/odb-probe`",
+      "hurdles": [
+        {
+          "issue": "OEM DSDT tables use inconsistent EC/LPC device names (EC0, H_EC, ECDV)",
+          "mitigation": "Locate devices by _HID (PNP0C09, PNP0A08) in AML bytecode rather than hardcoded symbol names"
+        }
+      ],
       "note": ""
     },
     {
-      "id": "M0.4",
-      "milestone": "M0",
-      "title": "Set up Reference Linux VFIO VM & QEMU BAR0 MMIO Trace Harness (`trace:vfio_region_*`)",
+      "id": "S1.1.3",
+      "milestone": "M1.1",
+      "pillar": "L1",
+      "title": "Declarative compatibility & quirk solver (`crates/odb-solver`) mapping `HardwareProfile` -> `BuildPlan`",
+      "status": "in_progress",
+      "weeks": "Weeks 3-5",
+      "target_date": "2026-12-22",
+      "depends_on": [
+        "S1.1.1",
+        "S1.1.2"
+      ],
+      "kickoff": "Encode CPU/chipset/GPU rules in TOML/JSON and test against `Ryan-i9` (Z390) and `pve` (Ryzen 5500) golden profiles",
+      "hurdles": [
+        {
+          "issue": "Motherboard BIOS updates shift MMIO regions and CFG Lock status",
+          "mitigation": "Derive MMIO regions from MCFG/UEFI memory map and include safe fallback quirk presets"
+        }
+      ],
+      "note": "Built crates/odb-solver & crates/odb-cli with passing unit tests for Ryan-i9 and pve profiles"
+    },
+    {
+      "id": "S1.2.1",
+      "milestone": "M1.2",
+      "pillar": "L1",
+      "title": "Native Rust `osrecovery.apple.com` client with resumable Range downloads & `.chunklist` SHA-256 verification",
+      "status": "in_progress",
+      "weeks": "Weeks 2-3",
+      "target_date": "2026-12-08",
+      "depends_on": [],
+      "kickoff": "Port `macrecovery.py` handshake & 10 MB chunk verifier into `crates/odb-fetch`",
+      "hurdles": [
+        {
+          "issue": "Apple CDN session cookies expire on slow connections",
+          "mitigation": "Automatically refresh session cookie and resume via HTTP Range header from last verified chunk"
+        }
+      ],
+      "note": "Protocol validated in M0.2 fetching Monterey 12.7.x BaseSystem.dmg (624 MB) on dev/pve"
+    },
+    {
+      "id": "S1.2.2",
+      "milestone": "M1.2",
+      "pillar": "L1",
+      "title": "Apple `swscan` catalog parser & offline full-installer unpacker (`InstallAssistant.pkg` -> `SharedSupport.dmg`)",
       "status": "todo",
+      "weeks": "Weeks 3-5",
+      "target_date": "2026-12-22",
+      "depends_on": [
+        "S1.2.1"
+      ],
+      "kickoff": "Implement pure-Rust XAR + PBZX + CPIO + UDIF DMG extractor in `crates/odb-fetch`",
+      "hurdles": [
+        {
+          "issue": "SharedSupport.dmg (~13 GB) exceeds FAT32 4 GB single-file limit",
+          "mitigation": "Write dual-partition USB layout: 512 MB FAT32 ESP + HFS+/ExFAT installer volume"
+        }
+      ],
       "note": ""
     },
     {
-      "id": "M1.1",
-      "milestone": "M1",
-      "title": "Fetch & index upstream Turing reference corpus (`open-gpu-kernel-modules`, `open-gpu-doc`, Mesa `NVK`, Apple `IOGraphics`/`IOPCIFamily`)",
+      "id": "S1.2.3",
+      "milestone": "M1.2",
+      "pillar": "L1",
+      "title": "Automated Apple KDK (`KdkSupportPkg`) & NVIDIA `linux-firmware` GSP blob harvester",
+      "status": "todo",
+      "weeks": "Weeks 5-6",
+      "target_date": "2026-12-29",
+      "depends_on": [
+        "S1.2.2"
+      ],
+      "kickoff": "Add `odb-cli fetch-sdk` pulling KDK headers/binaries and `nvidia/tu116/gsp/` blobs into `references/sdk/`",
+      "hurdles": [
+        {
+          "issue": "Direct Apple Developer downloads require auth cookies",
+          "mitigation": "Use Dortania KdkSupportPkg GitHub releases with SHA-256 verification + local DMG import fallback"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S1.3.1",
+      "milestone": "M1.3",
+      "pillar": "L1",
+      "title": "Programmatic ACPI AML hotpatch compiler (`SSDT-EC`, `SSDT-USBX`, `SSDT-PLUG`, `SSDT-AWAC`, `SSDT-GPU`)",
+      "status": "todo",
+      "weeks": "Weeks 4-6",
+      "target_date": "2026-12-29",
+      "depends_on": [
+        "S1.1.2"
+      ],
+      "kickoff": "Emit binary AML tables in `crates/odb-synth` using host DSDT scope paths and verify with `iasl -d`",
+      "hurdles": [
+        {
+          "issue": "Mismatched PCI/LPC root bridge names silently break SSDT injection",
+          "mitigation": "Extract exact parent scope strings from host DSDT before emitting AML"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S1.3.2",
+      "milestone": "M1.3",
+      "pillar": "L1",
+      "title": "Deterministic OpenCore `config.plist` compiler, SMBIOS generator & `ocvalidate` pre-flight gate",
+      "status": "todo",
+      "weeks": "Weeks 6-8",
+      "target_date": "2027-01-12",
+      "depends_on": [
+        "S1.1.3",
+        "S1.3.1"
+      ],
+      "kickoff": "Serialize `config.plist` in `crates/odb-synth` and verify zero warnings with bundled `ocvalidate` 1.0.8",
+      "hurdles": [
+        {
+          "issue": "Schema drift between OpenCore releases causes boot halts",
+          "mitigation": "Lock OpenCore version and matching `ocvalidate` binary in `catalog/opencore-lock.json`"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S1.3.3",
+      "milestone": "M1.3",
+      "pillar": "L1",
+      "title": "Kext dependency graph resolver & artifact cache manager (`Lilu` -> `VirtualSMC` -> `NVDATuring` / plugins)",
+      "status": "todo",
+      "weeks": "Weeks 7-9",
+      "target_date": "2027-01-19",
+      "depends_on": [
+        "S1.3.2"
+      ],
+      "kickoff": "Create `catalog/kext-registry.json` and topological kext sorter with conflict detection",
+      "hurdles": [
+        {
+          "issue": "Conflicting kexts (e.g. WhateverGreen NVIDIA disable flags vs NVDATuring.kext)",
+          "mitigation": "Enforce explicit `conflicts_with` and per-PCI-ID exclusion rules in `odb-solver`"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S1.4.1",
+      "milestone": "M1.4",
+      "pillar": "L1",
+      "title": "Rufus-inspired safe raw disk imager & GPT/FAT32/HFS+ partitioner (`crates/odb-flash`)",
+      "status": "todo",
+      "weeks": "Weeks 6-8",
+      "target_date": "2027-01-12",
+      "depends_on": [
+        "S1.2.1",
+        "S1.3.2"
+      ],
+      "kickoff": "Implement `.img`/`.qcow2` writer first on `Ryan-i9`, then add locked `\\\\.\\PhysicalDriveN` USB flashing",
+      "hurdles": [
+        {
+          "issue": "Windows Explorer/Defender locks newly created partitions mid-flash (ERROR_ACCESS_DENIED)",
+          "mitigation": "Write Partition 1 and Partition 2 images through locked raw PhysicalDrive handle before calling IOCTL_DISK_UPDATE_PROPERTIES"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S1.4.2",
+      "milestone": "M1.4",
+      "pillar": "L1",
+      "title": "OpenDarwinBoot Studio cross-platform desktop app (`Tauri 2.0` + `Rust` + `React/TS`)",
+      "status": "todo",
+      "weeks": "Weeks 8-11",
+      "target_date": "2027-02-02",
+      "depends_on": [
+        "S1.4.1"
+      ],
+      "kickoff": "Scaffold `apps/odb-studio` on `Ryan-i9` and connect `Scan This PC` view to `crates/odb-probe`",
+      "hurdles": [
+        {
+          "issue": "Raw disk writing requires Administrator elevation while GUI runs unprivileged",
+          "mitigation": "Spawn elevated `odb-flash-helper` binary over a named pipe only during physical disk write"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S1.4.3",
+      "milestone": "M1.4",
+      "pillar": "L1",
+      "title": "Post-boot macOS companion & 1-click toolchain installer (`odb-setup`)",
+      "status": "todo",
+      "weeks": "Weeks 10-12",
+      "target_date": "2027-02-09",
+      "depends_on": [
+        "S1.4.1"
+      ],
+      "kickoff": "Build `odb-setup` CLI to verify `ioreg`, sync USB `EFI` to internal NVMe ESP, and install kexts/Homebrew",
+      "hurdles": [
+        {
+          "issue": "Monterey+ requires `kmutil install` AuxKC rebuild + reboot for `/Library/Extensions` kexts",
+          "mitigation": "Inject boot-critical kexts via OpenCore `EFI/OC/Kexts` and automate AuxKC rebuild for userspace bundles"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S2.1.1",
+      "milestone": "M2.1",
+      "pillar": "L2",
+      "title": "`NVDATuringStartup.kext` BAR0/1/3 mapping, `PMC_BOOT_0` check, VBIOS/DCB 4.1 parser & `nvturing-ctl` CLI",
+      "status": "in_progress",
+      "weeks": "Weeks 3-6",
+      "target_date": "2026-12-29",
+      "depends_on": [
+        "S4.2.1"
+      ],
+      "kickoff": "Skeleton kext written (`drivers/NVDATuring/`); add standalone VBIOS BIT/DCB parser & `NVDATuringDiagUserClient`",
+      "hurdles": [
+        {
+          "issue": "VFIO passthrough may read 0xFF from NV_PROM (0x300000) if host disabled ROM shadow",
+          "mitigation": "Dump clean `tu116_1660ti.rom` via `pve-vfio-toggle.sh`, pass via QEMU `romfile=`, and fallback to RAMIN `0x700000`"
+        }
+      ],
+      "note": "Added NVDATuringVbios.hpp/.cpp BIT & DCB 4.1 connector parser alongside NVDATuringStartup.cpp"
+    },
+    {
+      "id": "S2.1.2",
+      "milestone": "M2.1",
+      "pillar": "L2",
+      "title": "Port `NVRM` (`os-interface-xnu.cpp`, 141 hooks) & boot `gsp_tu116.bin` via SEC2 Falcon to `GSP_INIT_DONE`",
+      "status": "todo",
+      "weeks": "Weeks 6-10",
+      "target_date": "2027-01-26",
+      "depends_on": [
+        "S2.1.1",
+        "S3.1.1"
+      ],
+      "kickoff": "Create host/KDK compile-check harness on `Ryan-i9` for `os-interface-xnu.cpp` + Radix3 DMA page builder",
+      "hurdles": [
+        {
+          "issue": "GSP `booter_load` Falcon mailbox failure if WPR2 or Radix3 page table physical addresses are misaligned",
+          "mitigation": "Compare QEMU `trace:vfio_region_*` BAR0 log from Linux `nvidia-open 560.35.03` against our XNU kext"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S2.1.3",
+      "milestone": "M2.1",
+      "pillar": "L2",
+      "title": "`NVDATuringFramebuffer` (`IOFramebuffer` BAR1 scanout) & `NVKMS` (`NVDisplay 3.0` `0xc57d`/`0xc57e`/`0xc57a`)",
+      "status": "todo",
+      "weeks": "Weeks 10-14",
+      "target_date": "2027-02-23",
+      "depends_on": [
+        "S2.1.2"
+      ],
+      "kickoff": "Bring up Stage A linear BAR1 scanout first for immediate Monterey desktop, then wire 52 `nvkms_*` hooks",
+      "hurdles": [
+        {
+          "issue": "WindowServer crashes if IOFramebuffer nub properties or pixel format strings are incomplete",
+          "mitigation": "Mirror exact `NVDA::enableController` IORegistry keys from `NVDAResmanWeb.kext` analysis"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S2.1.4",
+      "milestone": "M2.1",
+      "pillar": "L2",
+      "title": "GPFIFO (`0xc46f`), DMA Copy Engine (`0xc5b5`), 2D (`0x902d`), and Mesa `NVK`/`NAK` (`SM_75`) -> `MoltenVK` bridge",
+      "status": "todo",
+      "weeks": "Weeks 14-18",
+      "target_date": "2027-03-23",
+      "depends_on": [
+        "S2.1.3"
+      ],
+      "kickoff": "Submit NOP + semaphore release pushbuffer via `nvturing-test-dma`, then port `nvk_ws_darwin.c`",
+      "hurdles": [
+        {
+          "issue": "Undocumented `IOAcceleratorFamily2` vtables across macOS releases",
+          "mitigation": "Run 3D/Compute via `NVK` + `MoltenVK` over `NVDATuringUserClient` and use minimal `IOGraphicsAccelerator2` for `IOSurface`"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S2.2.1",
+      "milestone": "M2.2",
+      "pillar": "L2",
+      "title": "Multi-architecture GSP dispatcher (`OpenDarwinNV.kext`) & `NVDisplay 4.0` for Ampere, Ada, and Blackwell (`5070 Ti`)",
+      "status": "todo",
+      "weeks": "Weeks 16-22",
+      "target_date": "2027-04-20",
+      "depends_on": [
+        "S2.1.3"
+      ],
+      "kickoff": "Drive PCI ID matching and LZ4-compressed GSP firmware loading from `drivers/gpu-catalog.json`",
+      "hurdles": [
+        {
+          "issue": "Ampere/Ada/Blackwell GSP firmware blobs (45-60 MB) exceed Mach-O kext segment limits",
+          "mitigation": "Load LZ4-compressed firmware resources via `OSKextRequestResource` into `IOBufferMemoryDescriptor`"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S2.2.2",
+      "milestone": "M2.2",
+      "pillar": "L2",
+      "title": "Multi-ISA Mesa `NVK` + `NAK` (`SM_75`/`SM_86`/`SM_89`/`SM_120`) & zero-copy `IOSurface` Metal interposer",
+      "status": "todo",
+      "weeks": "Weeks 20-26",
+      "target_date": "2027-05-18",
+      "depends_on": [
+        "S2.1.4",
+        "S2.2.1"
+      ],
+      "kickoff": "Cross-compile `mesa/src/nouveau/compiler` (`nak`) for Darwin `x86_64` and run shader unit tests on `Ryan-i9`",
+      "hurdles": [
+        {
+          "issue": "Mesa expects Linux `drm.h` / `libdrm` headers",
+          "mitigation": "Provide `drm_uapi_shim` headers and route ioctls to `IOConnectCallMethod`"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S2.3.1",
+      "milestone": "M2.3",
+      "pillar": "L2",
+      "title": "AMD `RDNA3`/`RDNA4` & Ryzen 7000/8000/9000 APU `IOFramebuffer` + Mesa `RADV`/`ACO` bridge",
+      "status": "todo",
+      "weeks": "Weeks 24-32",
+      "target_date": "2027-06-29",
+      "depends_on": [
+        "S2.1.4"
+      ],
+      "kickoff": "Document Linux `amdgpu` PSP/SMU/GFX11 ring init in `docs/AMD_RDNA3_MAP.md`",
+      "hurdles": [
+        {
+          "issue": "AMD Display Core (`dml`) uses floating-point math in kernel space",
+          "mitigation": "Use GOP scanout for Stage A and isolate DML FP state or run mode timing solver in userspace helper"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S2.3.2",
+      "milestone": "M2.3",
+      "pillar": "L2",
+      "title": "Intel Iris Xe (`Alder/Raptor/Arrow Lake`) & Intel Arc (`DG2`/`Battlemage`) `IOFramebuffer` + Mesa `ANV` bridge",
+      "status": "todo",
+      "weeks": "Weeks 30-40",
+      "target_date": "2027-08-24",
+      "depends_on": [
+        "S2.3.1"
+      ],
+      "kickoff": "Document Intel `xe` GuC firmware boot & GGTT/PPGTT setup in `docs/INTEL_XE_MAP.md`",
+      "hurdles": [
+        {
+          "issue": "Intel iGPUs require BIOS stolen memory (`BDSM`) aperture mapping",
+          "mitigation": "Read PCI config `0x5C` (`BDSM`) in `IOPCIDevice::start` and map stolen range into GGTT"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S2.4.1",
+      "milestone": "M2.4",
+      "pillar": "L2",
+      "title": "Modern Ethernet (`I225`/`I226`/`RTL8125`/`AQC107`) & Wi-Fi 6E/7 (`AX210`/`BE200`) virtual-Ethernet + WPA3 suite",
+      "status": "todo",
+      "weeks": "Weeks 16-22",
+      "target_date": "2027-04-20",
+      "depends_on": [
+        "S1.3.3"
+      ],
+      "kickoff": "Integrate `AppleIGC`, `LucyRTL8125`, and `itlwm` 802.11ax/be into `catalog/kext-registry.json`",
+      "hurdles": [
+        {
+          "issue": "Apple removed legacy `IO80211Family` in newer macOS versions",
+          "mitigation": "Expose Wi-Fi via `IOEthernetController` + integrated WPA3 supplicant in `odb-setup`"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S2.4.2",
+      "milestone": "M2.4",
+      "pillar": "L2",
+      "title": "Auto-synthesized HDA/HDMI Audio (`ALC*` & `10de:1aeb`) and non-standard NVMe controller quirk fixer",
+      "status": "todo",
+      "weeks": "Weeks 22-28",
+      "target_date": "2027-06-01",
+      "depends_on": [
+        "S2.4.1"
+      ],
+      "kickoff": "Configure GTX 1660 Ti HDMI/DP audio (`10de:1aeb`) in VM 210 and build HDA codec pin-config parser",
+      "hurdles": [
+        {
+          "issue": "Budget NVMe controllers panic `IONVMeFamily` on 4K sector / APST transitions",
+          "mitigation": "Inject controller-specific NVMeFix quirks and page-alignment shims from `odb-solver`"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "id": "S3.1.1",
+      "milestone": "M3.1",
+      "pillar": "L3",
+      "title": "Fetch & index Turing reference corpus (`open-gpu-kernel-modules`, `open-gpu-doc`, Mesa `NVK`, `OpenCorePkg`)",
       "status": "done",
-      "note": "Cloned open-gpu-kernel-modules (560.35.03), open-gpu-doc, IOGraphics, IOPCIFamily, mesa/nouveau, and OpenCorePkg on dev LXC 196"
+      "weeks": "Week 1",
+      "target_date": "2026-11-17",
+      "depends_on": [],
+      "kickoff": "Run `scripts/fetch_references.sh` on `dev` LXC 196",
+      "hurdles": [],
+      "note": "Completed on dev LXC 196 (/home/runner/opendarwin-boot/references)"
     },
     {
-      "id": "M1.2",
-      "milestone": "M1",
-      "title": "Extract High Sierra Web Driver (`387.10.10.10.40.140`) & dump IOKit vtables / `os_*` symbols (`NVDAResmanWeb`, `GeForceWeb`)",
+      "id": "S3.1.2",
+      "milestone": "M3.1",
+      "pillar": "L3",
+      "title": "Extract High Sierra Web Driver (`387.10.10.10.40.140`) & dump IOKit vtables / XNU imports",
       "status": "done",
-      "note": "Downloaded & extracted WebDriver-387.10.10.10.40.140.pkg on dev LXC 196; dumped NVDAStartupWeb, NVDAResmanWeb (78 NVDA:: methods, 617 XNU imports), and GeForceWeb vtables"
+      "weeks": "Week 1",
+      "target_date": "2026-11-17",
+      "depends_on": [
+        "S3.1.1"
+      ],
+      "kickoff": "Unpack `WebDriver-387.10.10.10.40.140.pkg` with `7z` and dump symbols via `llvm-nm`",
+      "hurdles": [],
+      "note": "Extracted all kexts/bundles; indexed 78 NVDA:: methods, 617 XNU imports, and GeForceWeb vtables"
     },
     {
-      "id": "M1.3",
-      "milestone": "M1",
-      "title": "Author 1:1 XNU-to-NVRM OS Interface Mapping Specification (`docs/OS_INTERFACE_MAP.md`)",
+      "id": "S3.1.3",
+      "milestone": "M3.1",
+      "pillar": "L3",
+      "title": "Author 1:1 XNU-to-NVRM & NVKMS OS Interface Mapping Specification (`docs/OS_INTERFACE_MAP.md`)",
       "status": "done",
-      "note": "Authored docs/OS_INTERFACE_MAP.md mapping all 141 os-interface.h and 52 nvkms_* hooks to XNU primitives"
+      "weeks": "Week 1",
+      "target_date": "2026-11-17",
+      "depends_on": [
+        "S3.1.2"
+      ],
+      "kickoff": "Map all 141 `os-interface.h` and 52 `nvkms_*` functions to XNU primitives",
+      "hurdles": [],
+      "note": "Committed in docs/OS_INTERFACE_MAP.md"
     },
     {
-      "id": "M2.1",
-      "milestone": "M2",
-      "title": "Implement `NVDATuringStartup.kext` matching `pci10de,2182` & mapping BAR0/BAR1/BAR3",
+      "id": "S3.1.4",
+      "milestone": "M3.1",
+      "pillar": "L3",
+      "title": "Build automated multi-macOS vtable & KPI symbol diff engine on `Ryan-i9` (`tools/re-farm/vtable_diff.py`)",
       "status": "todo",
+      "weeks": "Weeks 2-4",
+      "target_date": "2026-12-15",
+      "depends_on": [
+        "S3.1.3"
+      ],
+      "kickoff": "Pull WebDriver-387 symbol JSON to `Ryan-i9` and diff against Monterey/Ventura/Sonoma/Sequoia KDK headers",
+      "hurdles": [
+        {
+          "issue": "Monolithic Ghidra analysis on full `dyld_shared_cache` is slow",
+          "mitigation": "Use fast `llvm-nm`/`llvm-objdump` pass for vtables/imports and run headless Ghidra only on targeted functions"
+        }
+      ],
       "note": ""
     },
     {
-      "id": "M2.2",
-      "milestone": "M2",
-      "title": "Verify TU116 Silicon ID (`NV_PMC_BOOT_0 == 0x168000a1`), Straps & Thermals (`NV_THERM`)",
+      "id": "S3.2.1",
+      "milestone": "M3.2",
+      "pillar": "L3",
+      "title": "Automated Darwin OSS builder (`xnu`, `IOGraphics`, `IOPCIFamily`, `dyld`) with Intel/AMD x86_64 optimizations",
       "status": "todo",
+      "weeks": "Weeks 18-24",
+      "target_date": "2027-05-04",
+      "depends_on": [
+        "S3.1.4"
+      ],
+      "kickoff": "Compile `references/IOGraphics` (`IOFramebuffer.kext`) against Monterey KDK headers",
+      "hurdles": [
+        {
+          "issue": "Public `apple-oss-distributions` omits certain `PrivateHeaders`",
+          "mitigation": "Overlay missing headers from matching Apple KDKs in `darwin-sdk-overlay/`"
+        }
+      ],
       "note": ""
     },
     {
-      "id": "M2.3",
-      "milestone": "M2",
-      "title": "Implement VBIOS ROM Reader (`NV_PROM` `0x300000`) & DCB 4.1 Connector Parser",
+      "id": "S3.2.2",
+      "milestone": "M3.2",
+      "pillar": "L3",
+      "title": "Mach-O binary surgical relinker & removed `x86_64` slice transporter (`crates/odb-macho`)",
       "status": "todo",
+      "weeks": "Weeks 24-30",
+      "target_date": "2027-06-15",
+      "depends_on": [
+        "S3.2.1"
+      ],
+      "kickoff": "Build `crates/odb-macho` on `Ryan-i9` supporting Mach-O symbol/vtable fixups and ad-hoc `LC_CODE_SIGNATURE` signing",
+      "hurdles": [
+        {
+          "issue": "`LC_DYLD_CHAINED_FIXUPS` pointer chains break on naive binary edits",
+          "mitigation": "Parse and re-emit valid `DYLD_CHAINED_PTR_64` chains in `crates/odb-macho`"
+        }
+      ],
       "note": ""
     },
     {
-      "id": "M2.4",
-      "milestone": "M2",
-      "title": "Build `nvturing-ctl` Userspace Diagnostic CLI & `NVDATuringDiagUserClient`",
+      "id": "S3.3.1",
+      "milestone": "M3.3",
+      "pillar": "L3",
+      "title": "`OpenDarwinCPU.kext`: Kernel `#UD` instruction emulator (`AVX-512` on `AVX2`) & AMD `#GP` MSR virtualizer",
       "status": "todo",
+      "weeks": "Weeks 22-30",
+      "target_date": "2027-06-15",
+      "depends_on": [
+        "S3.1.4"
+      ],
+      "kickoff": "Build userland `EVEX` (`AVX-512`) -> `AVX2` emulator test suite on `Ryan-i9` using `iced-x86`/`Zydis`",
+      "hurdles": [
+        {
+          "issue": "Per-instruction `#UD` trap overhead in tight SIMD loops (`Accelerate` / `SkyLight`)",
+          "mitigation": "Pair `#UD` trap handler with dynamic hot-function binary redirection to native `AVX2` codepaths"
+        }
+      ],
       "note": ""
     },
     {
-      "id": "M3.1",
-      "milestone": "M3",
-      "title": "Set up XNU Kext Build System for `NVRM` (`src/nvidia/` + `NVOC` targeting `TU102`/`TU116`)",
+      "id": "S3.3.2",
+      "milestone": "M3.3",
+      "pillar": "L3",
+      "title": "Apple Neural Engine (`OpenDarwinANE.kext`) & Metal feature-tier shim routing CoreML to GPU compute",
       "status": "todo",
+      "weeks": "Weeks 30-36",
+      "target_date": "2027-07-27",
+      "depends_on": [
+        "S2.1.4",
+        "S3.3.1"
+      ],
+      "kickoff": "Extract `H11ANEIn` user-client selectors in `M3.1` and stub virtual ANE capabilities for CoreML Metal fallback",
+      "hurdles": [
+        {
+          "issue": "Opaque `.hwx` ANE microcode blobs in some system CoreML models",
+          "mitigation": "Return graceful fallback status on raw `.hwx` load so CoreML dispatches its built-in Metal/BNNS graph"
+        }
+      ],
       "note": ""
     },
     {
-      "id": "M3.2",
-      "milestone": "M3",
-      "title": "Implement `os-interface-xnu.cpp` (Memory, Contiguous DMA Pages, Locks, Timers, PCI & MSI IRQs)",
+      "id": "S3.4.1",
+      "milestone": "M3.4",
+      "pillar": "L3",
+      "title": "Pure-Rust Kernel Collection (`MH_FILESET` `.kc`) & `dyld_shared_cache` offline inspector/patcher (`crates/odb-kc`)",
       "status": "todo",
+      "weeks": "Weeks 12-18",
+      "target_date": "2027-03-23",
+      "depends_on": [
+        "S1.2.1"
+      ],
+      "kickoff": "Implement `odb-kc list` on `Ryan-i9` parsing `LC_FILESET_ENTRY` records from Monterey's `BootKernelExtensions.kc`",
+      "hurdles": [
+        {
+          "issue": "Modifying on-disk `BootKernelExtensions.kc` invalidates APFS Signed System Volume (SSV) seal",
+          "mitigation": "Use OpenCore in-RAM prelink injection by default; provide automated SSV snapshot re-blessing when offline `.kc` replacement is required"
+        }
+      ],
       "note": ""
     },
     {
-      "id": "M3.3",
-      "milestone": "M3",
-      "title": "Package & Boot TU116 GSP Firmware (`acr_ucode_load`, `booter_load-tu116`, `gsp_tu116.bin`) to `GSP_INIT_DONE`",
+      "id": "S4.1.1",
+      "milestone": "M4.1",
+      "pillar": "L4",
+      "title": "Non-destructive partition resizer, multi-OS ESP manager (`\\EFI\\OpenDarwin`), UTC RTC sync & boot-loop watchdog",
       "status": "todo",
+      "weeks": "Weeks 10-15",
+      "target_date": "2027-03-02",
+      "depends_on": [
+        "S1.4.1"
+      ],
+      "kickoff": "Implement `\\EFI\\OpenDarwin` side-by-side ESP installer + `\\EFI\\OpenDarwin-Fallback` NVRAM boot-counter watchdog",
+      "hurdles": [
+        {
+          "issue": "Windows Updates overwrite `\\EFI\\BOOT\\BOOTx64.efi` and Windows/macOS disagree on RTC local vs UTC time",
+          "mitigation": "Install to `\\EFI\\OpenDarwin\\OpenCore.efi` with dedicated UEFI BootXXXX entry and set Windows `RealTimeIsUniversal=1`"
+        }
+      ],
       "note": ""
     },
     {
-      "id": "M4.1",
-      "milestone": "M4",
-      "title": "Implement `NVDATuringFramebuffer` (`IOFramebuffer`) with Linear BAR1 Scanout",
+      "id": "S4.2.1",
+      "milestone": "M4.2",
+      "pillar": "L4",
+      "title": "Complete Proxmox VM 210 (`macos-turing-dev`) Monterey install, dynamic VFIO toggle (`pve-vfio-toggle.sh`) & KDK setup",
+      "status": "in_progress",
+      "weeks": "Weeks 1-2",
+      "target_date": "2026-12-01",
+      "depends_on": [],
+      "kickoff": "Finish Monterey Stage 2 install on VM 210, copy EFI to `virtio0`, snapshot VM, and test `pve-vfio-toggle.sh` + `10de:2182` passthrough",
+      "hurdles": [
+        {
+          "issue": "OVMF does not connect `virtio-blk-pci` (`virtio0`) during fast boot unless `UEFI.APFS.GlobalConnect` is enabled, hiding `macOS Installer` in OpenCore",
+          "mitigation": "Set `UEFI -> APFS -> GlobalConnect = True` in `EFI/OC/config.plist` (applied on VM 210)"
+        },
+        {
+          "issue": "Proxmox host (31 GiB total RAM, ~14 GiB used by docker/frigate) OOM-killed VM 210 when configured with 16 GiB RAM during 12 GB installer extraction",
+          "mitigation": "Right-size VM 210 to 8192 MB (8 GiB) RAM and 6 cores, leaving >8 GiB free host headroom on pve"
+        }
+      ],
+      "note": "Stage 1 (12.12 GB download) finished on VM 210; enabled GlobalConnect=True and booting Stage 2 installer"
+    },
+    {
+      "id": "S4.2.2",
+      "milestone": "M4.2",
+      "pillar": "L4",
+      "title": "Set up Reference Linux VFIO VM & QEMU BAR0 MMIO trace harness (`trace:vfio_region_*`) on `pve`",
       "status": "todo",
+      "weeks": "Weeks 2-3",
+      "target_date": "2026-12-08",
+      "depends_on": [
+        "S4.2.1"
+      ],
+      "kickoff": "Provision lightweight Debian/Ubuntu VFIO VM on `pve` with `nvidia-open 560.35.03` to record golden BAR0 GSP boot trace",
+      "hurdles": [
+        {
+          "issue": "High-frequency VFIO MMIO tracing can slow down GSP boot if logged synchronously to disk",
+          "mitigation": "Use QEMU ring-buffer trace backend or filter specifically to `NV_PGSP` (`0x110000`) and `NV_PSEC` (`0x840000`)"
+        }
+      ],
       "note": ""
     },
     {
-      "id": "M4.2",
-      "milestone": "M4",
-      "title": "Port `nvidia-modeset` (`NVKMS`) OS Layer & Initialize `NVDisplay 3.0` Channels (`0xc57d` / `0xc57e`)",
+      "id": "S4.2.3",
+      "milestone": "M4.2",
+      "pillar": "L4",
+      "title": "1-Click VM appliance exporter (`odb-cli vm-export --proxmox / --qemu / --wsl2`)",
       "status": "todo",
+      "weeks": "Weeks 8-12",
+      "target_date": "2027-02-09",
+      "depends_on": [
+        "S1.3.2",
+        "S4.2.1"
+      ],
+      "kickoff": "Port `provision-monterey-vm.sh` and `pve-vfio-toggle.sh` into `crates/odb-vm` with automatic Proxmox storage/CPU detection",
+      "hurdles": [],
       "note": ""
     },
     {
-      "id": "M4.3",
-      "milestone": "M4",
-      "title": "Enable Physical HDMI/DP Modesetting, EDID Hotplug, VBlank IRQs & Hardware Cursor (`0xc57a`)",
+      "id": "S4.3.1",
+      "milestone": "M4.3",
+      "pillar": "L4",
+      "title": "macOS `Looking Glass` `IVSHMEM` 120Hz framebuffer bridge & `VirtIO-FS` shared folder driver",
       "status": "todo",
+      "weeks": "Weeks 14-20",
+      "target_date": "2027-04-06",
+      "depends_on": [
+        "S2.1.3"
+      ],
+      "kickoff": "Add virtual EDID injection + BAR1 -> `IVSHMEM` `KVMFR` frame copier in `NVDATuringFramebuffer`",
+      "hurdles": [
+        {
+          "issue": "WindowServer throttles VBlank if no physical display is plugged into the GPU",
+          "mitigation": "Inject virtual 1080p/1440p 120Hz EDID in `NVDATuringFramebuffer` when headless/Looking Glass mode is active"
+        }
+      ],
       "note": ""
     },
     {
-      "id": "M5.1",
-      "milestone": "M5",
-      "title": "Implement GMMU Virtual Address Space & `TURING_CHANNEL_GPFIFO_A` (`0xc46f`) Allocation",
+      "id": "S4.4.1",
+      "milestone": "M4.4",
+      "pillar": "L4",
+      "title": "Forgejo CI/CD + Proxmox VM 210 snapshot hardware-in-the-loop (HIL) test runner",
       "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M5.2",
-      "milestone": "M5",
-      "title": "Bring up Async DMA Copy Engine (`0xc5b5`) & 2D Engine (`0x902d`) with `nvturing-test-dma`",
-      "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M5.3",
-      "milestone": "M5",
-      "title": "Implement `NVDATuringAccelerator` (`IOGraphicsAccelerator2`) Skeleton & `IOSurface` Backing",
-      "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M6.1",
-      "milestone": "M6",
-      "title": "Port Mesa `NVK` & `NAK` (`SM_75`) Vulkan Driver to `NVDATuringUserClient` (`libvulkan_nvturing.dylib`)",
-      "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M6.2",
-      "milestone": "M6",
-      "title": "Layer MoltenVK / Metal Bridge for Hardware 3D & Compute Dispatch on 24 SMs",
-      "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M7.1",
-      "milestone": "M7",
-      "title": "Generalize XNU `os-interface` & GSP RPC HAL across Turing (`TU10x`), Ampere (`GA10x`), and Ada (`AD10x`)",
-      "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M7.2",
-      "milestone": "M7",
-      "title": "Create `gpu-catalog.json` mapping PCI IDs to GSP firmware, display classes, and NAK shader targets",
-      "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M8.1",
-      "milestone": "M8",
-      "title": "Build `odb-probe` cross-platform collector (CPUID, PCIe IDs, ACPI DSDT/SSDT tables, SMBIOS, EDIDs)",
-      "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M8.2",
-      "milestone": "M8",
-      "title": "Implement `HardwareProfile.json` schema & OpenCore/driver compatibility quirk solver",
-      "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M9.1",
-      "milestone": "M9",
-      "title": "Implement Apple CDN base macOS recovery/installer downloader (zero Mac required, `macrecovery` / `swscan` protocol)",
-      "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M9.2",
-      "milestone": "M9",
-      "title": "Build OpenCore EFI synthesizer (`config.plist`, AML SSDT patcher, kext bundler & `ocvalidate` gate)",
-      "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M9.3",
-      "milestone": "M9",
-      "title": "Implement Rufus-inspired cross-platform raw GPT/EFI/Recovery USB & VM `.img` flasher with write verification",
-      "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M10.1",
-      "milestone": "M10",
-      "title": "Build OpenDarwinBoot cross-platform desktop app (Tauri/Rust) integrating Scan -> Build -> Download -> Flash",
-      "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M10.2",
-      "milestone": "M10",
-      "title": "Add CI/release artifact caching & prebuilt kext/OpenCore bundle manager inside desktop app",
-      "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M11.1",
-      "milestone": "M11",
-      "title": "Build `odb-setup` post-boot macOS companion to verify `ioreg`, install GPU/device kexts & sync internal EFI",
-      "status": "todo",
-      "note": ""
-    },
-    {
-      "id": "M11.2",
-      "milestone": "M11",
-      "title": "Implement 1-click post-boot software & toolchain installer (Homebrew, Xcode CLT, MoltenVK, diagnostics)",
-      "status": "todo",
+      "weeks": "Weeks 20-40",
+      "target_date": "2027-08-24",
+      "depends_on": [
+        "S4.2.1"
+      ],
+      "kickoff": "Add `.forgejo/workflows/ci.yml` testing the Rust workspace on `dev` LXC 196 and kext compilation on `mac-mini-m4`",
+      "hurdles": [
+        {
+          "issue": "`mac-mini-m4` runner has limited (~16 GB) free disk space",
+          "mitigation": "Keep large reference/RE corpora on `Ryan-i9` and `pve` (`/tank` 25 TB), passing only compact headers to `mac-mini-m4`"
+        }
+      ],
       "note": ""
     }
   ],
@@ -325,9 +899,9 @@
       "key": "PCIE",
       "subsystem": "PCIe Config Space",
       "target": "Vendor 0x10de, Device 0x2182",
-      "linux": "pending",
+      "linux": "pass",
       "macos": "pending",
-      "notes": "`ioreg -l -p IODeviceTree | grep 2182`"
+      "notes": "Verified IOMMU Group 9 (`01:00.0`-`.3`) on `pve`; `pve-vfio-toggle.sh` deployed"
     },
     {
       "key": "BAR0",
@@ -447,18 +1021,32 @@
       "date": "2026-11-16",
       "title": "Project Kickoff & Architecture Specification",
       "items": [
-        "Created `nv-turing-macos` repository on Forgejo (`https://git.example.com/user/nv-turing-macos`).",
-        "Defined 7-milestone (20-week) roadmap targeting **NVIDIA GeForce GTX 1660 Ti (`TU116`, `10de:2182`)** on Proxmox host `pve` (`100.64.0.124`, AMD Ryzen 5 5500).",
-        "Added `tasks.json` + `scripts/track.py` git-native tracker and `scripts/fetch_references.sh` for high-capacity build machines."
+        "Created initial repository on Forgejo targeting NVIDIA GeForce GTX 1660 Ti (`TU116`, `10de:2182`) on Proxmox host `pve` (`100.64.0.124`)."
       ]
     },
     {
       "date": "2026-11-17",
-      "title": "Rebranded to OpenDarwinBoot & Expanded Platform Architecture",
+      "title": "Rebranded to OpenDarwinBoot, Completed WebDriver RE & Launched Monterey VM 210",
       "items": [
-        "Renamed Forgejo repository from `nv-turing-macos` to `opendarwin-boot` (`https://github.com/naryzach/opendarwin-boot`).",
-        "Expanded roadmap to two tracks: Track 1 (`M0`-`M6`) for `NVDATuring.kext` on Proxmox + macOS Monterey 12.7.x, and Track 2 (`M7`-`M11`) for multi-GPU generalization, zero-Mac Apple installer fetching, OpenCore/Rufus-inspired boot disk flashing, desktop app, and post-boot setup.",
-        "Audited `pve` (`100.64.0.124`): verified AMD-Vi IOMMU Group 9 cleanly isolates GTX 1660 Ti (`01:00.0`-`.3`) and noted LXC `201` (`gpu`) currently uses the host `nvidia` driver."
+        "Renamed Forgejo repository to `opendarwin-boot` (`https://github.com/naryzach/opendarwin-boot`).",
+        "Completed `S3.1.1`-`S3.1.3`: fetched upstream reference corpus (`open-gpu-kernel-modules` `560.35.03`, `open-gpu-doc`, `IOGraphics`, `IOPCIFamily`, `mesa/nouveau`, `OpenCorePkg`), unpacked `WebDriver-387.10.10.10.40.140.pkg`, and authored `docs/OS_INTERFACE_MAP.md`.",
+        "Provisioned Proxmox VM `210` (`macos-turing-dev`) using zero-Mac `macrecovery` Monterey recovery image and started macOS Monterey installation onto `Macintosh HD` (`virtio0`).",
+        "Expanded master plan (`docs/MASTER_PLAN.md`, `tasks.json`, `scripts/track.py`) to 4 Long-Term Pillars (`L1`-`L4`), 16 Medium-Term Subplans (`M1.1`-`M4.4`), and 34 Short-Term Engineering Goals (`S*`) with flexible timeline tracking, kickoff steps, and hurdle/mitigation playbooks."
+      ]
+    },
+    {
+      "date": "2026-11-17",
+      "title": "Hurdle & Mitigation Logged",
+      "items": [
+        "`S4.2.1` \u2014 Hurdle: *Proxmox host (31 GiB total RAM, ~14 GiB used by docker/frigate) OOM-killed VM 210 when configured with 16 GiB RAM during 12 GB installer extraction* | Mitigation: Right-size VM 210 to 8192 MB (8 GiB) RAM and 6 cores, leaving >8 GiB free host headroom on pve"
+      ]
+    },
+    {
+      "date": "2026-11-17",
+      "title": "Task Progress Update",
+      "items": [
+        "`S1.1.3` marked `in_progress`: Built crates/odb-solver & crates/odb-cli with passing unit tests for Ryan-i9 and pve profiles",
+        "`S2.1.1` marked `in_progress`: Added NVDATuringVbios.hpp/.cpp BIT & DCB 4.1 connector parser alongside NVDATuringStartup.cpp"
       ]
     }
   ]

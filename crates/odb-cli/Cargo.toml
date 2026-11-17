@@ -1,0 +1,13 @@
+[package]
+name = "odb-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+odb-probe = { path = "../odb-probe" }
+odb-solver = { path = "../odb-solver" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
