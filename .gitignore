@@ -21,3 +21,6 @@ DerivedData/
 *.swp
 .vscode/
 .idea/
+
+__pycache__/
+*.pyc
