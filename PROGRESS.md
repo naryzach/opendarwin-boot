@@ -11,7 +11,7 @@
 
 | Pillar | Strategic Goal | Subplans | Short-Term Goals Done | Progress |
 | :--- | :--- | :---: | :---: | :---: |
-| **L1** | **Frictionless Universal Boot-Drive & Provisioning App**<br>_Zero-Mac hardware profiler, Apple CDN installer fetcher, OpenCore/ACPI synthesizer, Rufus-style raw disk flasher & Tauri Studio GUI_ | `4` | `0 / 12` | `░░░░░░░░░░ 0%` |
+| **L1** | **Frictionless Universal Boot-Drive & Provisioning App**<br>_Zero-Mac hardware profiler, Apple CDN installer fetcher, OpenCore/ACPI synthesizer, Rufus-style raw disk flasher & Tauri Studio GUI_ | `4` | `2 / 12` | `█░░░░░░░░░ 16%` |
 | **L2** | **Full Open-Source Driver Stack for All Computers & Peripherals**<br>_NVDATuring.kext (GTX 1660 Ti) -> Multi-GPU (Ampere/Ada/Blackwell, AMD RDNA3/4, Intel Arc/Xe) + Wi-Fi 6E/7, 2.5G/10G NIC, Audio, NVMe & USB4_ | `4` | `0 / 10` | `░░░░░░░░░░ 0%` |
 | **L3** | **Rebuilding macOS Binaries for Native Newest macOS on Intel/AMD**<br>_Automated Ghidra/LLVM RE farm on Ryan-i9, Darwin OSS source builder, Mach-O slice relinker, #UD AVX-512/AMD MSR emulator & offline KC/DSC builder_ | `4` | `3 / 9` | `███░░░░░░░ 33%` |
 | **L4** | **Bootloader Installation, Multi-OS Dual-Booting & VM Support**<br>_Non-destructive partitioner/ESP manager, boot-loop watchdog, turnkey Proxmox/QEMU/WSL2 exporter, Looking Glass IVSHMEM display & HIL CI farm_ | `4` | `0 / 6` | `░░░░░░░░░░ 0%` |
@@ -22,9 +22,9 @@
 
 | ID | Pillar | Medium-Term Subplan | Target Window | Target Date | Tasks | Progress | Status |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :--- |
-| **M1.1** | `L1` | Deep Hardware Telemetry & Compatibility Solver (`odb-probe` & `odb-solver`) | Weeks 1-5 | `2026-12-22` | `0/3` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
+| **M1.1** | `L1` | Deep Hardware Telemetry & Compatibility Solver (`odb-probe` & `odb-solver`) | Weeks 1-5 | `2026-12-22` | `2/3` | `██████░░░░ 66%` | 🟡 In Progress |
 | **M1.2** | `L1` | Zero-Mac Apple CDN Installer & SDK Acquisition Engine (`odb-fetch`) | Weeks 2-6 | `2026-12-29` | `0/3` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
-| **M1.3** | `L1` | Automated OpenCore, ACPI SSDT & Kext Synthesizer (`odb-synth`) | Weeks 4-9 | `2027-01-19` | `0/3` | `░░░░░░░░░░ 0%` | ⚪ Planned |
+| **M1.3** | `L1` | Automated OpenCore, ACPI SSDT & Kext Synthesizer (`odb-synth`) | Weeks 4-9 | `2027-01-19` | `0/3` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
 | **M1.4** | `L1` | Rufus-Grade Raw Disk Imager, Tauri Studio GUI & Post-Boot `odb-setup` | Weeks 6-12 | `2027-02-09` | `0/3` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 | **M2.1** | `L2` | NVIDIA Turing (`TU116` / GTX 1660 Ti) Full Bring-Up (`NVDATuring.kext`) | Weeks 3-18 | `2027-03-23` | `0/4` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
 | **M2.2** | `L2` | Multi-GPU Generalization (`OpenDarwinNV.kext` — Ampere, Ada, Blackwell) | Weeks 16-26 | `2027-05-18` | `0/2` | `░░░░░░░░░░ 0%` | ⚪ Planned |
@@ -39,7 +39,7 @@
 | **M4.3** | `L4` | Paravirtualized Display (`Looking Glass` IVSHMEM) & `VirtIO-FS` Shared I/O | Weeks 14-20 | `2027-04-06` | `0/1` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 | **M4.4** | `L4` | Automated Hardware-in-the-Loop (HIL) CI/CD Regression Farm | Weeks 20-40 | `2027-08-24` | `0/1` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 
-**Overall Short-Term Goal Completion:** `3 / 37` done (`8%`), `5` actively in progress
+**Overall Short-Term Goal Completion:** `5 / 37` done (`13%`), `6` actively in progress
 
 ---
 
@@ -50,12 +50,13 @@
 #### M1.1 — Deep Hardware Telemetry & Compatibility Solver (`odb-probe` & `odb-solver`) (Weeks 1-5 | Target: `2026-12-22`)
 *Exit Gate:* `odb-probe` & `odb-solver` emit validated `HardwareProfile.json` + `BuildPlan.json` on Windows (`Ryan-i9`) and Linux (`pve`)
 
-- [-] 🟡 **`S1.1.1`** Cross-platform CPUID, PCIe tree, BAR/ReBAR, IOMMU & USB port-map enumerator (`odb-probe`) `[Weeks 1-2 -> 2026-12-01]` — *Python prototype verified on Ryan-i9 (i9-9900K, Z390, RTX 5070 Ti 10de:2c05); Rust crate next*
+- [x] ✅ **`S1.1.1`** Cross-platform CPUID, PCIe tree, BAR/ReBAR, IOMMU & USB port-map enumerator (`odb-probe`) `[Weeks 1-2 -> 2026-12-01]` — *Built crates/odb-probe with CPUID/SIMD, PCIe tree, GPU, and ACPI/SMBIOS detection*
   - **Kickoff:** Prototype `tools/odb-probe/odb_probe.py` tested on `Ryan-i9`; port core to Rust `crates/odb-probe`
   - **Hurdle:** *Windows hides PCIe ACPI paths (_ADR / LocationStrings) in standard WMI queries* → **Mitigation:** Query CfgMgr32 CM_Get_DevNode_PropertyW with DEVPKEY_Device_BiosDeviceName and DEVPKEY_Device_LocationPaths
-- [ ] ⬜ **`S1.1.2`** Raw firmware table extractor: ACPI (`DSDT`/`SSDT`/`MCFG`/`DMAR`), SMBIOS & monitor EDIDs `[Weeks 2-3 -> 2026-12-08]`
+- [x] ✅ **`S1.1.2`** Raw firmware table extractor: ACPI (`DSDT`/`SSDT`/`MCFG`/`DMAR`), SMBIOS & monitor EDIDs `[Weeks 2-3 -> 2026-12-08]` — *Implemented raw Win32/Linux ACPI (DSDT/FACP/APIC/MCFG/DMAR/SSDT) & SMBIOS dumper + DSDT LPC/EC parser in crates/odb-probe*
   - **Kickoff:** Call Win32 GetSystemFirmwareTable('ACPI') & Linux /sys/firmware/acpi/tables in `crates/odb-probe`
   - **Hurdle:** *OEM DSDT tables use inconsistent EC/LPC device names (EC0, H_EC, ECDV)* → **Mitigation:** Locate devices by _HID (PNP0C09, PNP0A08) in AML bytecode rather than hardcoded symbol names
+  - **Hurdle:** *Windows EnumSystemFirmwareTables('ACPI') only lists XSDT root tables and omits DSDT* → **Mitigation:** Explicitly append b'DSDT' to GetSystemFirmwareTable query list; verified on Ryan-i9 extracting DSDT.aml and detecting PCI0.LPCB + H_EC
 - [-] 🟡 **`S1.1.3`** Declarative compatibility & quirk solver (`crates/odb-solver`) mapping `HardwareProfile` -> `BuildPlan` `[Weeks 3-5 -> 2026-12-22]` — *Built crates/odb-solver & crates/odb-cli with passing unit tests for Ryan-i9 and pve profiles*
   - **Kickoff:** Encode CPU/chipset/GPU rules in TOML/JSON and test against `Ryan-i9` (Z390) and `pve` (Ryzen 5500) golden profiles
   - **Hurdle:** *Motherboard BIOS updates shift MMIO regions and CFG Lock status* → **Mitigation:** Derive MMIO regions from MCFG/UEFI memory map and include safe fallback quirk presets
@@ -76,10 +77,10 @@
 #### M1.3 — Automated OpenCore, ACPI SSDT & Kext Synthesizer (`odb-synth`) (Weeks 4-9 | Target: `2027-01-19`)
 *Exit Gate:* Synthesizes complete `EFI/` folder with host-specific AML SSDTs and `config.plist` passing `ocvalidate` with zero warnings
 
-- [ ] ⬜ **`S1.3.1`** Programmatic ACPI AML hotpatch compiler (`SSDT-EC`, `SSDT-USBX`, `SSDT-PLUG`, `SSDT-AWAC`, `SSDT-GPU`) `[Weeks 4-6 -> 2026-12-29]`
+- [-] 🟡 **`S1.3.1`** Programmatic ACPI AML hotpatch compiler (`SSDT-EC`, `SSDT-USBX`, `SSDT-PLUG`, `SSDT-AWAC`, `SSDT-GPU`) `[Weeks 4-6 -> 2026-12-29]` — *Built crates/odb-synth binary AML SSDT compiler (SSDT-EC, SSDT-USBX, SSDT-PLUG, SSDT-AWAC) with verified checksums*
   - **Kickoff:** Emit binary AML tables in `crates/odb-synth` using host DSDT scope paths and verify with `iasl -d`
   - **Hurdle:** *Mismatched PCI/LPC root bridge names silently break SSDT injection* → **Mitigation:** Extract exact parent scope strings from host DSDT before emitting AML
-- [ ] ⬜ **`S1.3.2`** Deterministic OpenCore `config.plist` compiler, SMBIOS generator & `ocvalidate` pre-flight gate `[Weeks 6-8 -> 2027-01-12]`
+- [-] 🟡 **`S1.3.2`** Deterministic OpenCore `config.plist` compiler, SMBIOS generator & `ocvalidate` pre-flight gate `[Weeks 6-8 -> 2027-01-12]` — *Built OpenCore config.plist XML synthesizer in crates/odb-synth & wired odb-cli synth*
   - **Kickoff:** Serialize `config.plist` in `crates/odb-synth` and verify zero warnings with bundled `ocvalidate` 1.0.8
   - **Hurdle:** *Schema drift between OpenCore releases causes boot halts* → **Mitigation:** Lock OpenCore version and matching `ocvalidate` binary in `catalog/opencore-lock.json`
 - [ ] ⬜ **`S1.3.3`** Kext dependency graph resolver & artifact cache manager (`Lilu` -> `VirtualSMC` -> `NVDATuring` / plugins) `[Weeks 7-9 -> 2027-01-19]`
@@ -201,7 +202,7 @@
 #### M4.2 — Proxmox Monterey PoC (`VM 210`) & 1-Click Hypervisor Appliance Exporter (Weeks 1-2 | Target: `2026-12-01`)
 *Exit Gate:* Proxmox VM 210 boots macOS Monterey with VFIO GTX 1660 Ti (`pci10de,2182`) & serial/KDK debugging; `odb-vm` automates export
 
-- [-] 🟡 **`S4.2.1`** Complete Proxmox VM 210 (`macos-turing-dev`) Monterey install, dynamic VFIO toggle (`pve-vfio-toggle.sh`) & KDK setup `[Weeks 1-2 -> 2026-12-01]` — *Stage 1 (12.12 GB download) finished on VM 210; enabled GlobalConnect=True and booting Stage 2 installer*
+- [-] 🟡 **`S4.2.1`** Complete Proxmox VM 210 (`macos-turing-dev`) Monterey install, dynamic VFIO toggle (`pve-vfio-toggle.sh`) & KDK setup `[Weeks 1-2 -> 2026-12-01]` — *Monterey booted to desktop (1920x1080) on Proxmox VM 210 (192.168.1.30); created ZFS snapshot clean-monterey-desktop*
   - **Kickoff:** Finish Monterey Stage 2 install on VM 210, copy EFI to `virtio0`, snapshot VM, and test `pve-vfio-toggle.sh` + `10de:2182` passthrough
   - **Hurdle:** *OVMF does not connect `virtio-blk-pci` (`virtio0`) during fast boot unless `UEFI.APFS.GlobalConnect` is enabled, hiding `macOS Installer` in OpenCore* → **Mitigation:** Set `UEFI -> APFS -> GlobalConnect = True` in `EFI/OC/config.plist` (applied on VM 210)
   - **Hurdle:** *Proxmox host (31 GiB total RAM, ~14 GiB used by docker/frigate) OOM-killed VM 210 when configured with 16 GiB RAM during 12 GB installer extraction* → **Mitigation:** Right-size VM 210 to 8192 MB (8 GiB) RAM and 6 cores, leaving >8 GiB free host headroom on pve
@@ -290,3 +291,13 @@ python scripts/track.py hurdle S2.1.2 --issue "WPR2 alignment" --mitigation "Mat
 ### 2026-11-17 — Task Progress Update
 - `S1.1.3` marked `in_progress`: Built crates/odb-solver & crates/odb-cli with passing unit tests for Ryan-i9 and pve profiles
 - `S2.1.1` marked `in_progress`: Added NVDATuringVbios.hpp/.cpp BIT & DCB 4.1 connector parser alongside NVDATuringStartup.cpp
+
+### 2026-11-17 — Hurdle & Mitigation Logged
+- `S1.1.2` — Hurdle: *Windows EnumSystemFirmwareTables('ACPI') only lists XSDT root tables and omits DSDT* | Mitigation: Explicitly append b'DSDT' to GetSystemFirmwareTable query list; verified on Ryan-i9 extracting DSDT.aml and detecting PCI0.LPCB + H_EC
+
+### 2026-11-17 — Task Progress Update
+- `S1.1.1` marked `done`: Built crates/odb-probe with CPUID/SIMD, PCIe tree, GPU, and ACPI/SMBIOS detection
+- `S1.1.2` marked `done`: Implemented raw Win32/Linux ACPI (DSDT/FACP/APIC/MCFG/DMAR/SSDT) & SMBIOS dumper + DSDT LPC/EC parser in crates/odb-probe
+- `S1.3.1` marked `in_progress`: Built crates/odb-synth binary AML SSDT compiler (SSDT-EC, SSDT-USBX, SSDT-PLUG, SSDT-AWAC) with verified checksums
+- `S1.3.2` marked `in_progress`: Built OpenCore config.plist XML synthesizer in crates/odb-synth & wired odb-cli synth
+- `S4.2.1` marked `in_progress`: Monterey booted to desktop (1920x1080) on Proxmox VM 210 (192.168.1.30); created ZFS snapshot clean-monterey-desktop

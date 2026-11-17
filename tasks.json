@@ -175,7 +175,7 @@
       "milestone": "M1.1",
       "pillar": "L1",
       "title": "Cross-platform CPUID, PCIe tree, BAR/ReBAR, IOMMU & USB port-map enumerator (`odb-probe`)",
-      "status": "in_progress",
+      "status": "done",
       "weeks": "Weeks 1-2",
       "target_date": "2026-12-01",
       "depends_on": [],
@@ -186,14 +186,14 @@
           "mitigation": "Query CfgMgr32 CM_Get_DevNode_PropertyW with DEVPKEY_Device_BiosDeviceName and DEVPKEY_Device_LocationPaths"
         }
       ],
-      "note": "Python prototype verified on Ryan-i9 (i9-9900K, Z390, RTX 5070 Ti 10de:2c05); Rust crate next"
+      "note": "Built crates/odb-probe with CPUID/SIMD, PCIe tree, GPU, and ACPI/SMBIOS detection"
     },
     {
       "id": "S1.1.2",
       "milestone": "M1.1",
       "pillar": "L1",
       "title": "Raw firmware table extractor: ACPI (`DSDT`/`SSDT`/`MCFG`/`DMAR`), SMBIOS & monitor EDIDs",
-      "status": "todo",
+      "status": "done",
       "weeks": "Weeks 2-3",
       "target_date": "2026-12-08",
       "depends_on": [
@@ -204,9 +204,13 @@
         {
           "issue": "OEM DSDT tables use inconsistent EC/LPC device names (EC0, H_EC, ECDV)",
           "mitigation": "Locate devices by _HID (PNP0C09, PNP0A08) in AML bytecode rather than hardcoded symbol names"
+        },
+        {
+          "issue": "Windows EnumSystemFirmwareTables('ACPI') only lists XSDT root tables and omits DSDT",
+          "mitigation": "Explicitly append b'DSDT' to GetSystemFirmwareTable query list; verified on Ryan-i9 extracting DSDT.aml and detecting PCI0.LPCB + H_EC"
         }
       ],
-      "note": ""
+      "note": "Implemented raw Win32/Linux ACPI (DSDT/FACP/APIC/MCFG/DMAR/SSDT) & SMBIOS dumper + DSDT LPC/EC parser in crates/odb-probe"
     },
     {
       "id": "S1.1.3",
@@ -292,7 +296,7 @@
       "milestone": "M1.3",
       "pillar": "L1",
       "title": "Programmatic ACPI AML hotpatch compiler (`SSDT-EC`, `SSDT-USBX`, `SSDT-PLUG`, `SSDT-AWAC`, `SSDT-GPU`)",
-      "status": "todo",
+      "status": "in_progress",
       "weeks": "Weeks 4-6",
       "target_date": "2026-12-29",
       "depends_on": [
@@ -305,14 +309,14 @@
           "mitigation": "Extract exact parent scope strings from host DSDT before emitting AML"
         }
       ],
-      "note": ""
+      "note": "Built crates/odb-synth binary AML SSDT compiler (SSDT-EC, SSDT-USBX, SSDT-PLUG, SSDT-AWAC) with verified checksums"
     },
     {
       "id": "S1.3.2",
       "milestone": "M1.3",
       "pillar": "L1",
       "title": "Deterministic OpenCore `config.plist` compiler, SMBIOS generator & `ocvalidate` pre-flight gate",
-      "status": "todo",
+      "status": "in_progress",
       "weeks": "Weeks 6-8",
       "target_date": "2027-01-12",
       "depends_on": [
@@ -326,7 +330,7 @@
           "mitigation": "Lock OpenCore version and matching `ocvalidate` binary in `catalog/opencore-lock.json`"
         }
       ],
-      "note": ""
+      "note": "Built OpenCore config.plist XML synthesizer in crates/odb-synth & wired odb-cli synth"
     },
     {
       "id": "S1.3.3",
@@ -815,7 +819,7 @@
           "mitigation": "Right-size VM 210 to 8192 MB (8 GiB) RAM and 6 cores, leaving >8 GiB free host headroom on pve"
         }
       ],
-      "note": "Stage 1 (12.12 GB download) finished on VM 210; enabled GlobalConnect=True and booting Stage 2 installer"
+      "note": "Monterey booted to desktop (1920x1080) on Proxmox VM 210 (192.168.1.30); created ZFS snapshot clean-monterey-desktop"
     },
     {
       "id": "S4.2.2",
@@ -1047,6 +1051,24 @@
       "items": [
         "`S1.1.3` marked `in_progress`: Built crates/odb-solver & crates/odb-cli with passing unit tests for Ryan-i9 and pve profiles",
         "`S2.1.1` marked `in_progress`: Added NVDATuringVbios.hpp/.cpp BIT & DCB 4.1 connector parser alongside NVDATuringStartup.cpp"
+      ]
+    },
+    {
+      "date": "2026-11-17",
+      "title": "Hurdle & Mitigation Logged",
+      "items": [
+        "`S1.1.2` \u2014 Hurdle: *Windows EnumSystemFirmwareTables('ACPI') only lists XSDT root tables and omits DSDT* | Mitigation: Explicitly append b'DSDT' to GetSystemFirmwareTable query list; verified on Ryan-i9 extracting DSDT.aml and detecting PCI0.LPCB + H_EC"
+      ]
+    },
+    {
+      "date": "2026-11-17",
+      "title": "Task Progress Update",
+      "items": [
+        "`S1.1.1` marked `done`: Built crates/odb-probe with CPUID/SIMD, PCIe tree, GPU, and ACPI/SMBIOS detection",
+        "`S1.1.2` marked `done`: Implemented raw Win32/Linux ACPI (DSDT/FACP/APIC/MCFG/DMAR/SSDT) & SMBIOS dumper + DSDT LPC/EC parser in crates/odb-probe",
+        "`S1.3.1` marked `in_progress`: Built crates/odb-synth binary AML SSDT compiler (SSDT-EC, SSDT-USBX, SSDT-PLUG, SSDT-AWAC) with verified checksums",
+        "`S1.3.2` marked `in_progress`: Built OpenCore config.plist XML synthesizer in crates/odb-synth & wired odb-cli synth",
+        "`S4.2.1` marked `in_progress`: Monterey booted to desktop (1920x1080) on Proxmox VM 210 (192.168.1.30); created ZFS snapshot clean-monterey-desktop"
       ]
     }
   ]

@@ -134,8 +134,19 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "odb-fetch",
  "odb-probe",
  "odb-solver",
+ "odb-synth",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "odb-fetch"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
  "serde",
  "serde_json",
 ]
@@ -155,6 +166,17 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "odb-probe",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "odb-synth"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "odb-probe",
+ "odb-solver",
  "serde",
  "serde_json",
 ]

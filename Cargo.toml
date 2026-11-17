@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/odb-probe",
     "crates/odb-solver",
+    "crates/odb-synth",
+    "crates/odb-fetch",
     "crates/odb-cli",
 ]
 

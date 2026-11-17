@@ -7,6 +7,8 @@ license.workspace = true
 [dependencies]
 odb-probe = { path = "../odb-probe" }
 odb-solver = { path = "../odb-solver" }
+odb-synth = { path = "../odb-synth" }
+odb-fetch = { path = "../odb-fetch" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

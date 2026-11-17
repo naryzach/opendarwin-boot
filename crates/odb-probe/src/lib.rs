@@ -162,6 +162,8 @@ $pci = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*'
         }
     }
 
+    let acpi_tables_detected = list_windows_acpi_tables();
+
     Ok(HardwareProfile {
         schema_version: "0.2.0".to_string(),
         hostname,
@@ -171,7 +173,174 @@ $pci = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*'
         board,
         gpus,
         pci_devices,
-        acpi_tables_detected: vec!["DSDT".to_string(), "FACP".to_string(), "APIC".to_string(), "MCFG".to_string(), "SSDT".to_string()],
+        acpi_tables_detected,
+    })
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "kernel32")]
+extern "system" {
+    fn EnumSystemFirmwareTables(
+        provider: u32,
+        buffer: *mut u8,
+        buffer_size: u32,
+    ) -> u32;
+    fn GetSystemFirmwareTable(
+        provider: u32,
+        table_id: u32,
+        buffer: *mut u8,
+        buffer_size: u32,
+    ) -> u32;
+}
+
+const PROVIDER_ACPI: u32 = u32::from_be_bytes(*b"ACPI");
+const PROVIDER_RSMB: u32 = u32::from_be_bytes(*b"RSMB");
+
+#[cfg(target_os = "windows")]
+fn list_windows_acpi_tables() -> Vec<String> {
+    unsafe {
+        let needed = EnumSystemFirmwareTables(PROVIDER_ACPI, std::ptr::null_mut(), 0);
+        if needed == 0 || needed % 4 != 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let written = EnumSystemFirmwareTables(PROVIDER_ACPI, buf.as_mut_ptr(), needed);
+        if written != needed {
+            return Vec::new();
+        }
+        let mut names: Vec<String> = buf
+            .chunks_exact(4)
+            .map(|c| String::from_utf8_lossy(c).trim().to_string())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn list_windows_acpi_tables() -> Vec<String> {
+    Vec::new()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FirmwareDumpSummary {
+    pub output_dir: String,
+    pub files_written: Vec<String>,
+    pub dsdt_detected_lpc_scope: Option<String>,
+    pub dsdt_detected_ec_name: Option<String>,
+}
+
+/// Inspect raw DSDT AML bytes to heuristically identify the LPC bridge scope (e.g. "PCI0.LPCB")
+/// and Embedded Controller device name (e.g. "H_EC" or "EC0").
+pub fn analyze_dsdt_bytes(dsdt: &[u8]) -> (Option<String>, Option<String>) {
+    let text_view = String::from_utf8_lossy(dsdt);
+    let lpc = if text_view.contains("LPCB") {
+        Some("PCI0.LPCB".to_string())
+    } else if text_view.contains("SBRG") {
+        Some("PCI0.SBRG".to_string())
+    } else if text_view.contains("LPC0") {
+        Some("PCI0.LPC0".to_string())
+    } else {
+        None
+    };
+
+    let ec = if text_view.contains("H_EC") {
+        Some("H_EC".to_string())
+    } else if text_view.contains("EC0_") {
+        Some("EC0".to_string())
+    } else if text_view.contains("ECDV") {
+        Some("ECDV".to_string())
+    } else {
+        None
+    };
+
+    (lpc, ec)
+}
+
+pub fn dump_firmware_tables(out_dir: &Path) -> Result<FirmwareDumpSummary> {
+    std::fs::create_dir_all(out_dir)?;
+    let mut files_written = Vec::new();
+    let mut dsdt_lpc = None;
+    let mut dsdt_ec = None;
+
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let needed = EnumSystemFirmwareTables(PROVIDER_ACPI, std::ptr::null_mut(), 0);
+        if needed > 0 && needed % 4 == 0 {
+            let mut ids = vec![0u8; needed as usize];
+            if EnumSystemFirmwareTables(PROVIDER_ACPI, ids.as_mut_ptr(), needed) == needed {
+                let mut seen = std::collections::BTreeSet::new();
+                let mut all_chunks: Vec<[u8; 4]> = ids
+                    .chunks_exact(4)
+                    .map(|c| [c[0], c[1], c[2], c[3]])
+                    .collect();
+                // Windows EnumSystemFirmwareTables lists XSDT entries; explicitly include DSDT as well
+                all_chunks.push(*b"DSDT");
+                for chunk in all_chunks {
+                    let tid = u32::from_le_bytes(chunk);
+                    if !seen.insert(tid) {
+                        continue;
+                    }
+                    let sz = GetSystemFirmwareTable(PROVIDER_ACPI, tid, std::ptr::null_mut(), 0);
+                    if sz > 0 {
+                        let mut tbuf = vec![0u8; sz as usize];
+                        if GetSystemFirmwareTable(PROVIDER_ACPI, tid, tbuf.as_mut_ptr(), sz) == sz {
+                            let sig: String = chunk
+                                .iter()
+                                .map(|&b| if b.is_ascii_alphanumeric() { b as char } else { '_' })
+                                .collect();
+                            if sig == "DSDT" {
+                                let (lpc, ec) = analyze_dsdt_bytes(&tbuf);
+                                dsdt_lpc = lpc;
+                                dsdt_ec = ec;
+                            }
+                            let fname = format!("{}.aml", sig);
+                            std::fs::write(out_dir.join(&fname), &tbuf)?;
+                            files_written.push(fname);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Also dump raw SMBIOS (RSMB)
+        let rsmb_sz = GetSystemFirmwareTable(PROVIDER_RSMB, 0, std::ptr::null_mut(), 0);
+        if rsmb_sz > 0 {
+            let mut sbuf = vec![0u8; rsmb_sz as usize];
+            if GetSystemFirmwareTable(PROVIDER_RSMB, 0, sbuf.as_mut_ptr(), rsmb_sz) == rsmb_sz {
+                std::fs::write(out_dir.join("SMBIOS.bin"), &sbuf)?;
+                files_written.push("SMBIOS.bin".to_string());
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let acpi_dir = Path::new("/sys/firmware/acpi/tables");
+        if let Ok(entries) = std::fs::read_dir(acpi_dir) {
+            for e in entries.flatten() {
+                if let Ok(bytes) = std::fs::read(e.path()) {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if name == "DSDT" {
+                        let (lpc, ec) = analyze_dsdt_bytes(&bytes);
+                        dsdt_lpc = lpc;
+                        dsdt_ec = ec;
+                    }
+                    let fname = format!("{}.aml", name);
+                    std::fs::write(out_dir.join(&fname), &bytes)?;
+                    files_written.push(fname);
+                }
+            }
+        }
+    }
+
+    files_written.sort();
+    Ok(FirmwareDumpSummary {
+        output_dir: out_dir.display().to_string(),
+        files_written,
+        dsdt_detected_lpc_scope: dsdt_lpc,
+        dsdt_detected_ec_name: dsdt_ec,
     })
 }
 
