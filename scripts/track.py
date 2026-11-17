@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-track.py — Git-Native & Forgejo Progress Tracker for nv-turing-macos
+track.py — Git-Native & Forgejo Progress Tracker for opendarwin-boot
 
-Tracks all 7 Milestones (M0-M6), 22 Engineering Tasks (M0.1-M6.2), and the
+Tracks all Milestones (M0-M11), Engineering Tasks, and the
 15-point TU116 Hardware Bring-Up Matrix in `tasks.json`, and automatically
 regenerates `PROGRESS.md` when tasks or hardware items are updated.
 
 Usage:
   python3 scripts/track.py status
   python3 scripts/track.py tasks [--milestone M0]
-  python3 scripts/track.py done M0.1 --note "Bound 10de:2182 to vfio-pci on pve"
+  python3 scripts/track.py done M0.1 --note "Dynamic VFIO toggle verified on pve"
   python3 scripts/track.py hw BAR0 --linux pass --macos pass --note "PMC_BOOT_0=0x168000a1"
 """
 
@@ -35,11 +35,11 @@ def save_data(data: dict):
 
 def render_progress_md(data: dict):
     lines = [
-        "# Project Progress & Bring-Up Tracker (`nv-turing-macos`)",
+        "# Project Progress & Bring-Up Tracker (`opendarwin-boot`)",
         "",
         f"> **Last Updated:** {data['last_updated']}",
         f"> **Current Active Milestone:** **{data['active_milestone']}**",
-        f"> **Repository URL:** `https://git.example.com/user/nv-turing-macos` (`https://git.example.com/user/nv-turing-macos`)",
+        f"> **Repository URL:** `https://github.com/naryzach/opendarwin-boot` (`https://github.com/naryzach/opendarwin-boot`)",
         "",
         "---",
         "",
@@ -148,7 +148,7 @@ def render_progress_md(data: dict):
 
 def cmd_status(_args):
     data = load_data()
-    print(f"\n=== nv-turing-macos Milestone Status (Updated: {data['last_updated']}) ===\n")
+    print(f"\n=== opendarwin-boot Milestone Status (Updated: {data['last_updated']}) ===\n")
     print(f"{'ID':<4} {'Milestone':<52} {'Weeks':<11} {'Progress':<12} {'Bar'}")
     print("-" * 96)
     total_done = 0
@@ -210,11 +210,14 @@ def cmd_hw(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="nv-turing-macos Progress Tracker")
+    parser = argparse.ArgumentParser(description="opendarwin-boot Progress Tracker")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_status = sub.add_parser("status", help="Show milestone completion summary")
     p_status.set_defaults(func=cmd_status)
+
+    p_render = sub.add_parser("render", help="Regenerate PROGRESS.md from tasks.json")
+    p_render.set_defaults(func=lambda _a: (render_progress_md(load_data()), print("[✓] Regenerated PROGRESS.md")))
 
     p_tasks = sub.add_parser("tasks", help="List tasks")
     p_tasks.add_argument("--milestone", "-m", help="Filter by milestone ID (M0..M6)")

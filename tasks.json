@@ -1,19 +1,19 @@
 {
-  "last_updated": "2026-11-16",
-  "active_milestone": "M0 \u2014 Proxmox Testbed, VFIO & Kernel Debug Harness",
+  "last_updated": "2026-11-17",
+  "active_milestone": "M0 & M1 \u2014 Proxmox Monterey Harness, Dynamic VFIO & Reference RE",
   "milestones": [
     {
       "id": "M0",
-      "title": "Proxmox Testbed, VFIO & Kernel Debug Harness",
+      "title": "Proxmox Testbed, Dynamic VFIO & Monterey Harness",
       "weeks": "Weeks 1-2",
       "status": "in_progress",
-      "gate": "`ioreg -l` inside macOS shows `pci10de,2182` & `pci10de,1aeb`; unsigned test kext loads & logs via serial"
+      "gate": "`ioreg -l` inside macOS Monterey shows `pci10de,2182` & `pci10de,1aeb`; unsigned test kext loads & logs via serial"
     },
     {
       "id": "M1",
       "title": "Reference Corpus, Symbol Mapping & Clean-Room RE",
       "weeks": "Weeks 3-4",
-      "status": "planned",
+      "status": "in_progress",
       "gate": "Complete class/vtable specification mapping `NVRM` calls to XNU `IOPCIDevice`, `IOFramebuffer`, and `IOAcceleratorFamily2`"
     },
     {
@@ -42,7 +42,7 @@
       "title": "GPFIFO Channels, DMA Copy Engine & 2D Acceleration",
       "weeks": "Weeks 16-18",
       "status": "planned",
-      "gate": "Userland test tool & WindowServer submit pushbuffers via GPFIFO; async DMA blits (>8 GB/s PCIe, >100 GB/s VRAM) pass verification"
+      "gate": "Userland tool & WindowServer submit pushbuffers via GPFIFO; async DMA blits (>8 GB/s PCIe, >100 GB/s VRAM) pass verification"
     },
     {
       "id": "M6",
@@ -50,27 +50,62 @@
       "weeks": "Weeks 19-20+",
       "status": "planned",
       "gate": "Triangle render + compute shader dispatch executing on all 24 TU116 SMs from macOS userspace"
+    },
+    {
+      "id": "M7",
+      "title": "Multi-GPU Abstraction & Driver Matrix",
+      "weeks": "Track 2",
+      "status": "planned",
+      "gate": "Unified NVRM/GSP HAL & `gpu-catalog.json` build and probe Turing/Ampere/Ada PCI IDs"
+    },
+    {
+      "id": "M8",
+      "title": "Cross-Platform Hardware Profiler (`odb-probe`)",
+      "weeks": "Track 2",
+      "status": "planned",
+      "gate": "Generates validated `HardwareProfile.json` (CPUID, PCIe, ACPI, SMBIOS, EDID) on Windows & Linux"
+    },
+    {
+      "id": "M9",
+      "title": "Zero-Mac Installer Fetcher, OpenCore Synth & Rufus-Style Flasher",
+      "weeks": "Track 2",
+      "status": "planned",
+      "gate": "Fetches Apple BaseSystem/installer without a Mac, synthesizes OpenCore EFI, and flashes verified GPT/EFI boot disk"
+    },
+    {
+      "id": "M10",
+      "title": "OpenDarwinBoot Desktop App (Tauri / Rust)",
+      "weeks": "Track 2",
+      "status": "planned",
+      "gate": "Unified GUI walks from hardware scan to driver/EFI build and verified boot disk creation"
+    },
+    {
+      "id": "M11",
+      "title": "Post-Boot macOS Companion & Automated Setup (`odb-setup`)",
+      "weeks": "Track 2",
+      "status": "planned",
+      "gate": "First-boot app verifies hardware acceleration, installs GPU/device drivers, and runs 1-click software setup"
     }
   ],
   "tasks": [
     {
       "id": "M0.1",
       "milestone": "M0",
-      "title": "Configure AMD-Vi IOMMU & bind GTX 1660 Ti (`10de:2182` / `10de:1aeb`) to `vfio-pci` on `pve`",
+      "title": "Build dynamic `pve-vfio-toggle.sh` (preserving LXC 201 `gpu`), verify IOMMU Group 9 & dump clean 1660 Ti VBIOS ROM",
       "status": "todo",
       "note": ""
     },
     {
       "id": "M0.2",
       "milestone": "M0",
-      "title": "Provision macOS Testbed VM on Proxmox with Dual-Display (`vmware` VGA + VFIO 1660 Ti)",
+      "title": "Fetch macOS Monterey (`12.7.x`) base recovery via `macrecovery` (no Mac needed) & provision `macos-turing-dev` VM on `pve`",
       "status": "todo",
       "note": ""
     },
     {
       "id": "M0.3",
       "milestone": "M0",
-      "title": "Configure XNU Serial Console Debugging (`serial=3`), SIP Disable & Apple KDK",
+      "title": "Configure OpenCore `config.plist`, XNU Serial Console (`serial=3`), SIP Disable (`EF0F0000`) & Monterey KDK",
       "status": "todo",
       "note": ""
     },
@@ -84,14 +119,14 @@
     {
       "id": "M1.1",
       "milestone": "M1",
-      "title": "Fetch & index upstream Turing reference corpus (`open-gpu-kernel-modules`, `open-gpu-doc`, Mesa `NVK`)",
+      "title": "Fetch & index upstream Turing reference corpus (`open-gpu-kernel-modules`, `open-gpu-doc`, Mesa `NVK`, Apple `IOGraphics`/`IOPCIFamily`)",
       "status": "todo",
       "note": ""
     },
     {
       "id": "M1.2",
       "milestone": "M1",
-      "title": "Extract High Sierra Web Driver (`387.10.10.10.40.140`) & dump IOKit vtables (`NVDAResmanWeb`, `GeForceWeb`)",
+      "title": "Extract High Sierra Web Driver (`387.10.10.10.40.140`) & dump IOKit vtables / `os_*` symbols (`NVDAResmanWeb`, `GeForceWeb`)",
       "status": "todo",
       "note": ""
     },
@@ -204,6 +239,83 @@
       "id": "M6.2",
       "milestone": "M6",
       "title": "Layer MoltenVK / Metal Bridge for Hardware 3D & Compute Dispatch on 24 SMs",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M7.1",
+      "milestone": "M7",
+      "title": "Generalize XNU `os-interface` & GSP RPC HAL across Turing (`TU10x`), Ampere (`GA10x`), and Ada (`AD10x`)",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M7.2",
+      "milestone": "M7",
+      "title": "Create `gpu-catalog.json` mapping PCI IDs to GSP firmware, display classes, and NAK shader targets",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M8.1",
+      "milestone": "M8",
+      "title": "Build `odb-probe` cross-platform collector (CPUID, PCIe IDs, ACPI DSDT/SSDT tables, SMBIOS, EDIDs)",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M8.2",
+      "milestone": "M8",
+      "title": "Implement `HardwareProfile.json` schema & OpenCore/driver compatibility quirk solver",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M9.1",
+      "milestone": "M9",
+      "title": "Implement Apple CDN base macOS recovery/installer downloader (zero Mac required, `macrecovery` / `swscan` protocol)",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M9.2",
+      "milestone": "M9",
+      "title": "Build OpenCore EFI synthesizer (`config.plist`, AML SSDT patcher, kext bundler & `ocvalidate` gate)",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M9.3",
+      "milestone": "M9",
+      "title": "Implement Rufus-inspired cross-platform raw GPT/EFI/Recovery USB & VM `.img` flasher with write verification",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M10.1",
+      "milestone": "M10",
+      "title": "Build OpenDarwinBoot cross-platform desktop app (Tauri/Rust) integrating Scan -> Build -> Download -> Flash",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M10.2",
+      "milestone": "M10",
+      "title": "Add CI/release artifact caching & prebuilt kext/OpenCore bundle manager inside desktop app",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M11.1",
+      "milestone": "M11",
+      "title": "Build `odb-setup` post-boot macOS companion to verify `ioreg`, install GPU/device kexts & sync internal EFI",
+      "status": "todo",
+      "note": ""
+    },
+    {
+      "id": "M11.2",
+      "milestone": "M11",
+      "title": "Implement 1-click post-boot software & toolchain installer (Homebrew, Xcode CLT, MoltenVK, diagnostics)",
       "status": "todo",
       "note": ""
     }
@@ -338,6 +450,15 @@
         "Created `nv-turing-macos` repository on Forgejo (`https://git.example.com/user/nv-turing-macos`).",
         "Defined 7-milestone (20-week) roadmap targeting **NVIDIA GeForce GTX 1660 Ti (`TU116`, `10de:2182`)** on Proxmox host `pve` (`100.64.0.124`, AMD Ryzen 5 5500).",
         "Added `tasks.json` + `scripts/track.py` git-native tracker and `scripts/fetch_references.sh` for high-capacity build machines."
+      ]
+    },
+    {
+      "date": "2026-11-17",
+      "title": "Rebranded to OpenDarwinBoot & Expanded Platform Architecture",
+      "items": [
+        "Renamed Forgejo repository from `nv-turing-macos` to `opendarwin-boot` (`https://github.com/naryzach/opendarwin-boot`).",
+        "Expanded roadmap to two tracks: Track 1 (`M0`-`M6`) for `NVDATuring.kext` on Proxmox + macOS Monterey 12.7.x, and Track 2 (`M7`-`M11`) for multi-GPU generalization, zero-Mac Apple installer fetching, OpenCore/Rufus-inspired boot disk flashing, desktop app, and post-boot setup.",
+        "Audited `pve` (`100.64.0.124`): verified AMD-Vi IOMMU Group 9 cleanly isolates GTX 1660 Ti (`01:00.0`-`.3`) and noted LXC `201` (`gpu`) currently uses the host `nvidia` driver."
       ]
     }
   ]

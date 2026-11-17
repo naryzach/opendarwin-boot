@@ -3,8 +3,8 @@ set -euo pipefail
 
 # ==============================================================================
 # fetch_references.sh
-# Shallow-clones the upstream reference corpus required for nv-turing-macos into
-# ./references/ (git-ignored). Run this on a workstation/server with >=10 GB free.
+# Shallow-clones the upstream reference corpus required for opendarwin-boot into
+# ./references/ (git-ignored). Run this on a workstation/server with >=12 GB free.
 # ==============================================================================
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -65,6 +65,27 @@ if [ ! -d "${REF_DIR}/mesa-nouveau" ]; then
     )
 else
     echo "[=] mesa-nouveau already present."
+fi
+
+# 6. Acidanthera OpenCorePkg (macrecovery.py, ocvalidate, EFI bootloader reference)
+if [ ! -d "${REF_DIR}/OpenCorePkg" ]; then
+    echo "[+] Cloning acidanthera/OpenCorePkg..."
+    git clone --depth 1 \
+        https://github.com/acidanthera/OpenCorePkg.git \
+        "${REF_DIR}/OpenCorePkg"
+else
+    echo "[=] OpenCorePkg already present."
+fi
+
+# 7. NVIDIA macOS High Sierra Web Driver 387.10.10.10.40.140 (XNU IOKit ABI reference)
+WEBDRV_PKG="${REF_DIR}/WebDriver-387.10.10.10.40.140.pkg"
+if [ ! -f "${WEBDRV_PKG}" ]; then
+    echo "[+] Downloading NVIDIA WebDriver-387.10.10.10.40.140.pkg..."
+    curl -fL -o "${WEBDRV_PKG}" \
+        "https://images.nvidia.com/mac/pkg/387/WebDriver-387.10.10.10.40.140.pkg" || \
+        echo "[!] WebDriver download failed — check mirror/URL manually."
+else
+    echo "[=] WebDriver-387.10.10.10.40.140.pkg already present."
 fi
 
 echo "[✓] Reference corpus ready in ${REF_DIR}"

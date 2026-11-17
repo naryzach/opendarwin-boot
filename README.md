@@ -1,52 +1,45 @@
-# nv-turing-macos (`NVDATuring.kext`)
+# OpenDarwinBoot (`opendarwin-boot`)
 
-**Experimental macOS XNU/IOKit Kernel Driver & Graphics Stack for NVIDIA Turing GPUs (GeForce GTX 1660 Ti / `TU116`)**
+**Open-Source macOS GPU Driver Stack (`NVDATuring.kext` for GTX 1660 Ti / `TU116` & Beyond) and Universal Hardware-Profiling, Driver-Building, and Boot-Disk Platform**
+
+> **Proximate Goal:** Bring up a clean-room, open-source macOS XNU/IOKit kernel driver and graphics stack for the **NVIDIA GeForce GTX 1660 Ti (`TU116`)** on Proxmox (`pve`) via VFIO passthrough, targeting **macOS Monterey (12.7.x)**.
+>
+> **Long-Term Goal:** Generalize what we learn into a multi-GPU open-source macOS driver suite and a cross-platform desktop app (**OpenDarwinBoot**) that profiles any PC's hardware, fetches the base macOS installer directly from Apple (no Mac required), builds/bundles custom OpenCore configs and drivers, flashes a bootable USB/disk (drawing on **OpenCore** and **Rufus**), and automates post-boot driver & software installation inside macOS.
 
 ---
 
-## 1. Project Overview
+## 1. Why This Is Possible
 
-Apple and NVIDIA ended official driver collaboration after macOS High Sierra (10.13.6), leaving Pascal (`GP10x`) as the final architecture supported by NVIDIA's proprietary macOS Web Drivers (`387.10.10.10.40.140`). Consequently, **Turing (`TU10x` / `TU11x`)** GPUs—such as the **NVIDIA GeForce GTX 1660 Ti (`TU116-400-A1`, PCI ID `10de:2182`)**—have never had macOS drivers.
+Apple and NVIDIA ended official driver collaboration after macOS High Sierra (10.13.6), leaving Pascal (`GP10x`) as the final architecture supported by NVIDIA's proprietary macOS Web Drivers (`387.10.10.10.40.140`). Consequently, **Turing (`TU10x` / `TU11x`)** and newer GPUs—such as the **NVIDIA GeForce GTX 1660 Ti (`TU116-400-A1`, PCI ID `10de:2182`)**—have never had macOS drivers.
 
-However, **Turing is uniquely positioned** to bridge this gap:
-1. **NVIDIA's Open-Source Kernel Modules start at Turing:** Turing introduced the on-die **GSP (GPU System Processor)**, enabling NVIDIA to open-source its production Resource Manager (`NVRM`) and Modeset (`nvidia-modeset`) kernel drivers under dual MIT/GPLv2 licenses in [`NVIDIA/open-gpu-kernel-modules`](https://github.com/NVIDIA/open-gpu-kernel-modules). Crucially, `NVRM` and `nvidia-modeset` are written in OS-agnostic C/C++ behind a portable OS abstraction layer (`os-interface.h` / `nvidia-modeset-os-interface.h`).
-2. **Complete Open Hardware Documentation & Userspace Stack:** Between [`NVIDIA/open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) and Mesa's production-grade **NVK** Vulkan driver + **NAK** shader compiler (`src/nouveau/`), the TU116 register map, VBIOS DCB tables, GSP RPC protocol, GPFIFO channel setup, Copy Engine, 2D/3D classes (`TURING_A` / `0xc597`, `TURING_COMPUTE_A` / `0xc5c0`), and ISA are completely documented in open source.
+However, **Turing is uniquely positioned** to unlock modern NVIDIA GPUs on macOS and establish the foundation for a broader open-source driver ecosystem:
+
+1. **NVIDIA's Open-Source Kernel Modules Start at Turing:** Turing introduced the on-die **GSP (GPU System Processor)**, enabling NVIDIA to open-source its production Resource Manager (`NVRM`) and Modeset (`nvidia-modeset`) kernel drivers under dual MIT/GPLv2 licenses in [`NVIDIA/open-gpu-kernel-modules`](https://github.com/NVIDIA/open-gpu-kernel-modules). Crucially, `NVRM` and `nvidia-modeset` sit behind an OS abstraction layer (`os-interface.h` / `nvidia-modeset-os-interface.h`) that can be ported to Apple's XNU kernel.
+2. **Complete Open Hardware Documentation & Userspace Stack:** Between [`NVIDIA/open-gpu-doc`](https://github.com/NVIDIA/open-gpu-doc) and Mesa's production-grade **NVK** Vulkan driver + **NAK** shader compiler (`src/nouveau/`), the TU116 register map, VBIOS DCB tables, GSP RPC protocol, GPFIFO channel setup, Copy Engine, 2D/3D classes (`TURING_A` / `0xc597`, `TURING_COMPUTE_A` / `0xc5c0`), and ISA are documented in open source.
 3. **macOS ABI Reference Corpus:** NVIDIA's final macOS Web Driver (`387.10.10.10.40.140`) provides a complete binary reference for how `NVRM` maps onto Apple's `IOKit`, `IOPCIDevice`, `IOFramebuffer`, and `IOAcceleratorFamily2` C++ vtables.
+4. **Proven Boot & Imaging Primitives:** Projects like **OpenCore** (`acidanthera/OpenCorePkg`, `macrecovery.py`, ACPI hotpatching, Lilu/WhateverGreen) and **Rufus** (low-level GPT/EFI raw disk imaging and direct Apple/OS recovery download pipelines) prove that a Mac is not required to acquire base macOS recovery/installer payloads and construct a reliable boot medium.
 
 ---
 
-## 2. Target Hardware & Homelab Environment
+## 2. Two-Track Architecture
 
-| Component | Specification | Details / Role |
-| :--- | :--- | :--- |
-| **Target GPU** | NVIDIA GeForce GTX 1660 Ti | Architecture: **Turing (`TU116-400-A1`)**, Chip ID: `0x168000a1` (`NV168`), 6 GB GDDR6, PCI IDs `10de:2182` (VGA) + `10de:1aeb` (Audio) |
-| **Hypervisor Host** | `pve` (`100.64.0.124`) | Proxmox VE (AMD Ryzen 5 5500 6C/12T), KVM/QEMU with VFIO PCIe Passthrough & MMIO tracing |
-| **Build & RE Workstations** | `dev` LXC (`192.168.1.31`), `ryan-i9`, `mac-mini-m4` | Heavy C++/LLVM builds, Ghidra/radare2 binary analysis, KDK symbol indexing, and Xcode kext compilation |
-| **Target Guest OS** | macOS Monterey (12) / Ventura (13) | Running under OpenCore + QEMU (`q35`, spoofed Intel `Cascadelake-Server`) with dual-display serial/VNC + physical HDMI/DP output |
-
----
-
-## 3. Architecture & Driver Tiers
-
+### Track 1: GPU Driver Stack (`NVDATuring.kext` -> Multi-GPU Matrix)
 ```
 +-----------------------------------------------------------------------------------+
 |                               macOS Userspace                                     |
 |  +---------------------------+    +--------------------------------------------+  |
 |  |       WindowServer        |    | Metal / Vulkan Apps                        |  |
-|  | (CoreGraphics / SkyLight) |    | (GeForceMTLDriver / NVK-macOS Bridge)      |  |
+|  | (CoreGraphics / SkyLight) |    | (MoltenVK / NVK-macOS Bridge / MTL Shim)   |  |
 |  +-------------+-------------+    +----------------------+---------------------+  |
 +----------------|-----------------------------------------|------------------------+
                  | IOFramebuffer UserClient                | IOAcceleratorFamily2 /
                  v                                         v Custom IOUserClient
 +-----------------------------------------------------------------------------------+
 |                            XNU Kernel Space (IOKit)                               |
-|                                                                                   |
 |  +-----------------------------------+   +-------------------------------------+  |
 |  |     NVDATuringFramebuffer         |   |       NVDATuringAccelerator         |  |
-|  |  (Subclass of IOFramebuffer /     |   |  (IOGraphicsAccelerator2 /          |  |
-|  |   IONDRVFramebuffer)              |   |   GPFIFO + Copy Engine + 2D/3D)     |  |
+|  |  (Subclass of IOFramebuffer)      |   |  (IOGraphicsAccelerator2 / GPFIFO)  |  |
 |  +-----------------+-----------------+   +------------------+------------------+  |
-|                    |                                        |                     |
 |                    +-------------------+--------------------+                     |
 |                                        v                                          |
 |  +-----------------------------------------------------------------------------+  |
@@ -64,31 +57,55 @@ However, **Turing is uniquely positioned** to bridge this gap:
 +-----------------------------------------------------------------------------------+
 ```
 
+### Track 2: OpenDarwinBoot Universal Platform (`M7`–`M11`)
+```
+[1. Hardware Profiler]   --->   [2. Driver & EFI Builder]   --->   [3. Boot Disk Flasher]   --->   [4. Post-Boot Setup]
+     (odb-probe)                      (odb-build)                       (odb-flash)                    (odb-setup)
+- CPUID / PCIe IDs              - OpenCore config.plist           - Direct Apple CDN             - Mount EFI & verify
+- ACPI DSDT/SSDT dump           - Custom SSDT hotpatches            installer fetch                driver load
+- NIC / Audio / NVMe            - Multi-GPU kext bundle             (no Mac required)            - Install Vulkan/Metal
+- Display EDIDs                   (NVDATuring & beyond)           - Rufus-style GPT/EFI            & GPU drivers
+                                - Lilu/VirtualSMC/etc.              USB/disk imaging             - 1-click app/CLI setup
+```
+
+---
+
+## 3. Target Hardware & Homelab Environment
+
+| Component | Specification | Details / Role |
+| :--- | :--- | :--- |
+| **Target GPU** | NVIDIA GeForce GTX 1660 Ti | Architecture: **Turing (`TU116-400-A1`)**, Chip ID: `0x168000a1` (`NV168`), 6 GB GDDR6, PCI IDs `10de:2182` (VGA) + `10de:1aeb` (Audio) |
+| **Hypervisor Host** | `pve` (`100.64.0.124`) | Proxmox VE (AMD Ryzen 5 5500 6C/12T), KVM/QEMU with VFIO PCIe Passthrough (toggled cleanly with LXC `201`) & MMIO tracing |
+| **Build & RE Workstations** | `dev` LXC (`192.168.1.31`), `mac-mini-m4`, Windows Dev PC | C++/LLVM/Rust builds, Ghidra/radare2 binary analysis, KDK symbol indexing, and kext/desktop-app compilation |
+| **Target Guest OS** | **macOS Monterey (12.7.x)** | Running under OpenCore + QEMU (`q35`, spoofed Intel `Cascadelake-Server`) with dual-display (`vmware` VGA + VFIO 1660 Ti) & serial console |
+
 ---
 
 ## 4. Repository Structure
 
 ```text
-nv-turing-macos/
+opendarwin-boot/
 ├── README.md                        # Project overview & quickstart
-├── ROADMAP.md                       # Detailed 20-week milestone plan, timelines & gates
-├── PROGRESS.md                      # Living progress dashboard, sprint logs & KPIs
+├── ROADMAP.md                       # Master 12-milestone roadmap (Track 1 GPU Driver + Track 2 Platform)
+├── PROGRESS.md                      # Auto-generated living progress dashboard & hardware matrix
+├── tasks.json                       # Canonical milestone/task/hardware state database
 ├── docs/
-│   ├── ARCHITECTURE.md              # Deep-dive technical spec (BARs, GSP, IOKit, Metal)
-│   ├── PROXMOX_TESTBED.md           # Proxmox VFIO passthrough, OpenCore & LLDB kernel debug guide
-│   └── RE_CORPUS_AND_TOOLS.md       # Clean-room reference sources, Web Driver RE & Ghidra workflows
+│   ├── ARCHITECTURE.md              # Technical spec for NVDATuring.kext (BARs, GSP, IOKit, NVK/Metal)
+│   ├── PLATFORM_ARCHITECTURE.md     # Universal OpenDarwinBoot platform spec (Probe, Build, Flash, Post-Boot)
+│   ├── PROXMOX_TESTBED.md           # Proxmox VFIO toggle, OpenCore Monterey VM & LLDB/serial debug guide
+│   └── RE_CORPUS_AND_TOOLS.md       # Clean-room reference sources, Web Driver RE & Ghidra/radare2 workflows
 └── scripts/
-    ├── fetch_references.sh          # Clones open-gpu-kernel-modules, open-gpu-doc, Mesa & XNU headers
-    └── track.py                     # CLI tracker to inspect/update Forgejo Milestones & Issues
+    ├── fetch_references.sh          # Clones open-gpu-kernel-modules, open-gpu-doc, Mesa & Apple OSS headers
+    ├── proxmox/                     # Proxmox VFIO toggle & VM provisioning scripts
+    └── track.py                     # CLI tracker for milestones M0–M11 & hardware matrix
 ```
 
 ---
 
 ## 5. Tracking Progress
 
-Progress is tracked in two synchronized places:
-1. **Forgejo Milestones & Issues:** Native issue boards and milestone progress bars on this Forgejo instance (`/user/nv-turing-macos/milestones` and `/issues`).
-2. **In-Repo Dashboards:**
-   - [`ROADMAP.md`](./ROADMAP.md) — Master milestone definitions, timelines, and verification gates.
-   - [`PROGRESS.md`](./PROGRESS.md) — Current sprint status, checklist items, and hardware bring-up logs.
-   - Run `python3 scripts/track.py status` from any workstation to query live milestone completion from Forgejo.
+Progress is tracked in `tasks.json` and rendered to [`PROGRESS.md`](./PROGRESS.md):
+```bash
+python3 scripts/track.py status
+python3 scripts/track.py tasks --milestone M0
+```

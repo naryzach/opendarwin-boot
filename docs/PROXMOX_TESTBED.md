@@ -4,7 +4,25 @@ This runbook documents the exact steps to configure the Proxmox VE host (`pve` a
 
 ---
 
-## 1. Proxmox Host IOMMU & VFIO Setup (`pve`)
+## 1. Proxmox Host IOMMU & Dynamic VFIO Setup (`pve`)
+
+On `pve`, IOMMU (`AMD-Vi`) is active and IOMMU Group 9 cleanly isolates all 4 PCI functions of the GTX 1660 Ti (`0000:01:00.0`–`.3`). Because LXC `201` (`gpu`) uses the host `nvidia` driver for Frigate during normal homelab operation, we use `scripts/proxmox/pve-vfio-toggle.sh` to switch cleanly between host mode and VFIO passthrough mode without requiring permanent host blacklisting or losing LXC `201` when not testing:
+
+```bash
+# Check current GPU driver binding and LXC 201 status:
+./scripts/proxmox/pve-vfio-toggle.sh status
+
+# Switch GTX 1660 Ti to vfio-pci (stops LXC 201, unloads nvidia_*, binds 01:00.0-.3):
+./scripts/proxmox/pve-vfio-toggle.sh vfio --stop-gpu-lxc
+
+# Dump clean VBIOS ROM for QEMU romfile= passthrough:
+./scripts/proxmox/pve-vfio-toggle.sh dump-vbios /tank/iso/tu116_1660ti.rom
+
+# Restore GTX 1660 Ti to host nvidia driver & restart LXC 201:
+./scripts/proxmox/pve-vfio-toggle.sh host --start-gpu-lxc
+```
+
+### Permanent VFIO Reference (Optional Dedicated Mode)
 
 ### 1.1 Enable AMD-Vi / IOMMU
 On `pve` (`root@100.64.0.124`), inspect `/etc/default/grub` (or `/etc/kernel/cmdline` if using ZFS systemd-boot):
@@ -49,7 +67,9 @@ Run `update-initramfs -u -k all` and reboot `pve`.
 
 ---
 
-## 2. macOS VM Configuration (`/etc/pve/qemu-server/<VMID>.conf`)
+## 2. macOS Monterey (`12.7.x`) VM Configuration (`/etc/pve/qemu-server/<VMID>.conf`)
+
+Use `scripts/proxmox/provision-monterey-vm.sh` (targeting `VMID=210`, `fast-lxc` ZFS storage, and `/tank/iso/template/iso/`). macOS Monterey recovery payloads (`Monterey-Recovery.img`) are fetched directly from Apple's CDN using `OpenCorePkg/Utilities/macrecovery/macrecovery.py`—no existing Mac required.
 
 To ensure we never lose console access when `NVDATuring.kext` reconfigures the 1660 Ti's display pipes or triggers a kernel panic, we use a **Dual-Display + Serial Socket** layout:
 - **Primary Rescue Console (`vga: vmware`):** Accessible via Proxmox noVNC at all times.
