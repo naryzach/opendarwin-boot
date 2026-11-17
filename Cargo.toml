@@ -5,7 +5,12 @@ members = [
     "crates/odb-solver",
     "crates/odb-synth",
     "crates/odb-fetch",
+    "crates/odb-flash",
+    "crates/odb-kc",
     "crates/odb-cli",
+]
+exclude = [
+    "apps/odb-studio/src-tauri",
 ]
 
 [workspace.package]

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 #[command(
     name = "odb-cli",
     version,
-    about = "OpenDarwinBoot Universal Hardware Profiler, EFI Synthesizer & Installer Engine"
+    about = "OpenDarwinBoot Universal Hardware Profiler, EFI Synthesizer, Disk Imager & Binary Lab"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -49,6 +49,32 @@ enum Commands {
     },
     /// List supported zero-Mac Apple Recovery Board-ID / MLB targets
     RecoveryCatalog,
+    /// Download and SHA-256 verify macOS BaseSystem.dmg + chunklist directly from Apple CDN
+    FetchRecovery {
+        #[arg(short, long, default_value = "monterey")]
+        macos: String,
+        #[arg(short, long, default_value = "build/recovery")]
+        output_dir: PathBuf,
+    },
+    /// List physical disk drives and mark removable USB flash targets safely
+    ListDrives,
+    /// Build a UEFI-bootable GPT + FAT32 raw disk image (.img) from synthesized EFI & optional recovery dir
+    BuildImage {
+        #[arg(short, long, default_value = "build/efi_out")]
+        efi_dir: PathBuf,
+        #[arg(short, long)]
+        recovery_dir: Option<PathBuf>,
+        #[arg(short, long, default_value = "build/opendarwin-boot.img")]
+        output: PathBuf,
+        #[arg(long, default_value_t = 256)]
+        esp_mb: u64,
+        #[arg(long, default_value_t = 800)]
+        recovery_mb: u64,
+    },
+    /// Inspect a Mach-O binary or Apple KernelCollection (.kc MH_FILESET)
+    InspectMacho {
+        path: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -110,6 +136,34 @@ fn main() -> Result<()> {
         }
         Commands::RecoveryCatalog => {
             println!("{}", serde_json::to_string_pretty(&odb_fetch::RECOVERY_CATALOG)?);
+        }
+        Commands::FetchRecovery { macos, output_dir } => {
+            let summary = odb_fetch::fetch_and_verify_recovery(&macos, &output_dir)?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        Commands::ListDrives => {
+            let drives = odb_flash::list_target_drives()?;
+            println!("{}", serde_json::to_string_pretty(&drives)?);
+        }
+        Commands::BuildImage {
+            efi_dir,
+            recovery_dir,
+            output,
+            esp_mb,
+            recovery_mb,
+        } => {
+            let summary = odb_flash::build_bootable_gpt_image(
+                &output,
+                &efi_dir,
+                recovery_dir.as_deref(),
+                esp_mb,
+                recovery_mb,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        Commands::InspectMacho { path } => {
+            let res = odb_kc::inspect_macho_file(&path)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
         }
     }
     Ok(())

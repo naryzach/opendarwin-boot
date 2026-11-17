@@ -1,0 +1,20 @@
+name: OpenDarwinBoot CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  rust-workspace:
+    runs-on: linux
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Rust workspace unit & integration tests
+        run: cargo test --workspace --verbose
+
+      - name: Validate tracker database & PROGRESS.md sync
+        run: python3 scripts/track.py status

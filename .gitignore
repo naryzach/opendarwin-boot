@@ -27,3 +27,6 @@ __pycache__/
 
 # Rust build outputs
 /target/
+apps/odb-studio/src-tauri/target/
+apps/odb-studio/node_modules/
+apps/odb-studio/dist/

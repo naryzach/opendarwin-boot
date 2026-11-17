@@ -238,7 +238,7 @@
       "milestone": "M1.2",
       "pillar": "L1",
       "title": "Native Rust `osrecovery.apple.com` client with resumable Range downloads & `.chunklist` SHA-256 verification",
-      "status": "in_progress",
+      "status": "done",
       "weeks": "Weeks 2-3",
       "target_date": "2026-12-08",
       "depends_on": [],
@@ -249,7 +249,7 @@
           "mitigation": "Automatically refresh session cookie and resume via HTTP Range header from last verified chunk"
         }
       ],
-      "note": "Protocol validated in M0.2 fetching Monterey 12.7.x BaseSystem.dmg (624 MB) on dev/pve"
+      "note": "Implemented native Rust osrecovery.apple.com client, SHA-256 chunklist verifier, and swscan catalog parser in crates/odb-fetch (all tests pass)"
     },
     {
       "id": "S1.2.2",
@@ -357,7 +357,7 @@
       "milestone": "M1.4",
       "pillar": "L1",
       "title": "Rufus-inspired safe raw disk imager & GPT/FAT32/HFS+ partitioner (`crates/odb-flash`)",
-      "status": "todo",
+      "status": "in_progress",
       "weeks": "Weeks 6-8",
       "target_date": "2027-01-12",
       "depends_on": [
@@ -371,14 +371,14 @@
           "mitigation": "Write Partition 1 and Partition 2 images through locked raw PhysicalDrive handle before calling IOCTL_DISK_UPDATE_PROPERTIES"
         }
       ],
-      "note": ""
+      "note": "Built pure-Rust GPT + FAT32 boot image writer & Windows/Linux target drive enumerator in crates/odb-flash (verified 64 MB boot image build & drive safety checks on Ryan-i9)"
     },
     {
       "id": "S1.4.2",
       "milestone": "M1.4",
       "pillar": "L1",
       "title": "OpenDarwinBoot Studio cross-platform desktop app (`Tauri 2.0` + `Rust` + `React/TS`)",
-      "status": "todo",
+      "status": "in_progress",
       "weeks": "Weeks 8-11",
       "target_date": "2027-02-02",
       "depends_on": [
@@ -391,7 +391,7 @@
           "mitigation": "Spawn elevated `odb-flash-helper` binary over a named pipe only during physical disk write"
         }
       ],
-      "note": ""
+      "note": "Scaffolded OpenDarwinBoot Studio (apps/odb-studio, Tauri 2.0 + React/TS) wired to all odb-* crates; Vite build & cargo check pass with 0 errors"
     },
     {
       "id": "S1.4.3",
@@ -663,7 +663,7 @@
       "milestone": "M3.1",
       "pillar": "L3",
       "title": "Build automated multi-macOS vtable & KPI symbol diff engine on `Ryan-i9` (`tools/re-farm/vtable_diff.py`)",
-      "status": "todo",
+      "status": "in_progress",
       "weeks": "Weeks 2-4",
       "target_date": "2026-12-15",
       "depends_on": [
@@ -676,7 +676,7 @@
           "mitigation": "Use fast `llvm-nm`/`llvm-objdump` pass for vtables/imports and run headless Ghidra only on targeted functions"
         }
       ],
-      "note": ""
+      "note": "Built tools/re-farm/vtable_diff.py and indexed NVDAResmanWeb (4 classes, 8 vtables) & GeForceWeb (140 classes, 218 vtables) on Ryan-i9"
     },
     {
       "id": "S3.2.1",
@@ -764,7 +764,7 @@
       "milestone": "M3.4",
       "pillar": "L3",
       "title": "Pure-Rust Kernel Collection (`MH_FILESET` `.kc`) & `dyld_shared_cache` offline inspector/patcher (`crates/odb-kc`)",
-      "status": "todo",
+      "status": "in_progress",
       "weeks": "Weeks 12-18",
       "target_date": "2027-03-23",
       "depends_on": [
@@ -777,7 +777,7 @@
           "mitigation": "Use OpenCore in-RAM prelink injection by default; provide automated SSV snapshot re-blessing when offline `.kc` replacement is required"
         }
       ],
-      "note": ""
+      "note": "Built crates/odb-kc Mach-O & MH_FILESET (.kc) inspector; verified against real NVDAStartupWeb Mach-O kext"
     },
     {
       "id": "S4.1.1",
@@ -882,7 +882,7 @@
       "milestone": "M4.4",
       "pillar": "L4",
       "title": "Forgejo CI/CD + Proxmox VM 210 snapshot hardware-in-the-loop (HIL) test runner",
-      "status": "todo",
+      "status": "in_progress",
       "weeks": "Weeks 20-40",
       "target_date": "2027-08-24",
       "depends_on": [
@@ -895,7 +895,7 @@
           "mitigation": "Keep large reference/RE corpora on `Ryan-i9` and `pve` (`/tank` 25 TB), passing only compact headers to `mac-mini-m4`"
         }
       ],
-      "note": ""
+      "note": "Added .forgejo/workflows/ci.yml running cargo test --workspace and tracker validation on Forgejo linux runner"
     }
   ],
   "hardware_matrix": [
@@ -1068,7 +1068,13 @@
         "`S1.1.2` marked `done`: Implemented raw Win32/Linux ACPI (DSDT/FACP/APIC/MCFG/DMAR/SSDT) & SMBIOS dumper + DSDT LPC/EC parser in crates/odb-probe",
         "`S1.3.1` marked `in_progress`: Built crates/odb-synth binary AML SSDT compiler (SSDT-EC, SSDT-USBX, SSDT-PLUG, SSDT-AWAC) with verified checksums",
         "`S1.3.2` marked `in_progress`: Built OpenCore config.plist XML synthesizer in crates/odb-synth & wired odb-cli synth",
-        "`S4.2.1` marked `in_progress`: Monterey booted to desktop (1920x1080) on Proxmox VM 210 (192.168.1.30); created ZFS snapshot clean-monterey-desktop"
+        "`S4.2.1` marked `in_progress`: Monterey booted to desktop (1920x1080) on Proxmox VM 210 (192.168.1.30); created ZFS snapshot clean-monterey-desktop",
+        "`S1.2.1` marked `done`: Implemented native Rust osrecovery.apple.com client, SHA-256 chunklist verifier, and swscan catalog parser in crates/odb-fetch (all tests pass)",
+        "`S1.4.1` marked `in_progress`: Built pure-Rust GPT + FAT32 boot image writer & Windows/Linux target drive enumerator in crates/odb-flash (verified 64 MB boot image build & drive safety checks on Ryan-i9)",
+        "`S1.4.2` marked `in_progress`: Scaffolded OpenDarwinBoot Studio (apps/odb-studio, Tauri 2.0 + React/TS) wired to all odb-* crates; Vite build & cargo check pass with 0 errors",
+        "`S3.1.4` marked `in_progress`: Built tools/re-farm/vtable_diff.py and indexed NVDAResmanWeb (4 classes, 8 vtables) & GeForceWeb (140 classes, 218 vtables) on Ryan-i9",
+        "`S3.4.1` marked `in_progress`: Built crates/odb-kc Mach-O & MH_FILESET (.kc) inspector; verified against real NVDAStartupWeb Mach-O kext",
+        "`S4.4.1` marked `in_progress`: Added .forgejo/workflows/ci.yml running cargo test --workspace and tracker validation on Forgejo linux runner"
       ]
     }
   ]

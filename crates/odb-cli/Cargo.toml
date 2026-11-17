@@ -9,6 +9,8 @@ odb-probe = { path = "../odb-probe" }
 odb-solver = { path = "../odb-solver" }
 odb-synth = { path = "../odb-synth" }
 odb-fetch = { path = "../odb-fetch" }
+odb-flash = { path = "../odb-flash" }
+odb-kc = { path = "../odb-kc" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
