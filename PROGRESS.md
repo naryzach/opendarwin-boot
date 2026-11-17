@@ -11,7 +11,7 @@
 | ID | Milestone | Target Weeks | Tasks Done | Progress | Status |
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | **M0** | Proxmox Testbed, Dynamic VFIO & Monterey Harness | Weeks 1-2 | `0 / 4` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
-| **M1** | Reference Corpus, Symbol Mapping & Clean-Room RE | Weeks 3-4 | `0 / 3` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
+| **M1** | Reference Corpus, Symbol Mapping & Clean-Room RE | Weeks 3-4 | `3 / 3` | `██████████ 100%` | ✅ Complete |
 | **M2** | Skeleton Kext, PCIe BAR Bring-Up & VBIOS Extraction | Weeks 5-7 | `0 / 4` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 | **M3** | XNU OS Abstraction Layer & GSP Firmware Boot | Weeks 8-11 | `0 / 3` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 | **M4** | Display Engine (`NVDisplay 3.0`) & `IOFramebuffer` | Weeks 12-15 | `0 / 3` | `░░░░░░░░░░ 0%` | ⚪ Planned |
@@ -23,7 +23,7 @@
 | **M10** | OpenDarwinBoot Desktop App (Tauri / Rust) | Track 2 | `0 / 2` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 | **M11** | Post-Boot macOS Companion & Automated Setup (`odb-setup`) | Track 2 | `0 / 2` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 
-**Overall Completion:** `0 / 33` tasks (`0%`)
+**Overall Completion:** `3 / 33` tasks (`9%`)
 
 ---
 
@@ -40,9 +40,9 @@
 ### M1: Reference Corpus, Symbol Mapping & Clean-Room RE (Weeks 3-4)
 *Exit Gate:* Complete class/vtable specification mapping `NVRM` calls to XNU `IOPCIDevice`, `IOFramebuffer`, and `IOAcceleratorFamily2`
 
-- [ ] **`M1.1`** Fetch & index upstream Turing reference corpus (`open-gpu-kernel-modules`, `open-gpu-doc`, Mesa `NVK`, Apple `IOGraphics`/`IOPCIFamily`)
-- [ ] **`M1.2`** Extract High Sierra Web Driver (`387.10.10.10.40.140`) & dump IOKit vtables / `os_*` symbols (`NVDAResmanWeb`, `GeForceWeb`)
-- [ ] **`M1.3`** Author 1:1 XNU-to-NVRM OS Interface Mapping Specification (`docs/OS_INTERFACE_MAP.md`)
+- [x] **`M1.1`** Fetch & index upstream Turing reference corpus (`open-gpu-kernel-modules`, `open-gpu-doc`, Mesa `NVK`, Apple `IOGraphics`/`IOPCIFamily`) — *Cloned open-gpu-kernel-modules (560.35.03), open-gpu-doc, IOGraphics, IOPCIFamily, mesa/nouveau, and OpenCorePkg on dev LXC 196*
+- [x] **`M1.2`** Extract High Sierra Web Driver (`387.10.10.10.40.140`) & dump IOKit vtables / `os_*` symbols (`NVDAResmanWeb`, `GeForceWeb`) — *Downloaded & extracted WebDriver-387.10.10.10.40.140.pkg on dev LXC 196; dumped NVDAStartupWeb, NVDAResmanWeb (78 NVDA:: methods, 617 XNU imports), and GeForceWeb vtables*
+- [x] **`M1.3`** Author 1:1 XNU-to-NVRM OS Interface Mapping Specification (`docs/OS_INTERFACE_MAP.md`) — *Authored docs/OS_INTERFACE_MAP.md mapping all 141 os-interface.h and 52 nvkms_* hooks to XNU primitives*
 
 ### M2: Skeleton Kext, PCIe BAR Bring-Up & VBIOS Extraction (Weeks 5-7)
 *Exit Gate:* Kext reads `PMC_BOOT_0 == 0x168000a1` (TU116), parses DCB/connector tables from VBIOS, and maps BAR1 VRAM cleanly

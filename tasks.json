@@ -120,22 +120,22 @@
       "id": "M1.1",
       "milestone": "M1",
       "title": "Fetch & index upstream Turing reference corpus (`open-gpu-kernel-modules`, `open-gpu-doc`, Mesa `NVK`, Apple `IOGraphics`/`IOPCIFamily`)",
-      "status": "todo",
-      "note": ""
+      "status": "done",
+      "note": "Cloned open-gpu-kernel-modules (560.35.03), open-gpu-doc, IOGraphics, IOPCIFamily, mesa/nouveau, and OpenCorePkg on dev LXC 196"
     },
     {
       "id": "M1.2",
       "milestone": "M1",
       "title": "Extract High Sierra Web Driver (`387.10.10.10.40.140`) & dump IOKit vtables / `os_*` symbols (`NVDAResmanWeb`, `GeForceWeb`)",
-      "status": "todo",
-      "note": ""
+      "status": "done",
+      "note": "Downloaded & extracted WebDriver-387.10.10.10.40.140.pkg on dev LXC 196; dumped NVDAStartupWeb, NVDAResmanWeb (78 NVDA:: methods, 617 XNU imports), and GeForceWeb vtables"
     },
     {
       "id": "M1.3",
       "milestone": "M1",
       "title": "Author 1:1 XNU-to-NVRM OS Interface Mapping Specification (`docs/OS_INTERFACE_MAP.md`)",
-      "status": "todo",
-      "note": ""
+      "status": "done",
+      "note": "Authored docs/OS_INTERFACE_MAP.md mapping all 141 os-interface.h and 52 nvkms_* hooks to XNU primitives"
     },
     {
       "id": "M2.1",
