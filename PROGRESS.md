@@ -11,7 +11,7 @@
 
 | Pillar | Strategic Goal | Subplans | Short-Term Goals Done | Progress |
 | :--- | :--- | :---: | :---: | :---: |
-| **L1** | **Frictionless Universal Boot-Drive & Provisioning App**<br>_Zero-Mac hardware profiler, Apple CDN installer fetcher, OpenCore/ACPI synthesizer, Rufus-style raw disk flasher & Tauri Studio GUI_ | `4` | `5 / 12` | `████░░░░░░ 41%` |
+| **L1** | **Frictionless Universal Boot-Drive & Provisioning App**<br>_Zero-Mac hardware profiler, Apple CDN installer fetcher, OpenCore/ACPI synthesizer, Rufus-style raw disk flasher & Tauri Studio GUI_ | `4` | `6 / 12` | `█████░░░░░ 50%` |
 | **L2** | **Full Open-Source Driver Stack for All Computers & Peripherals**<br>_NVDATuring.kext (GTX 1660 Ti) -> Multi-GPU (Ampere/Ada/Blackwell, AMD RDNA3/4, Intel Arc/Xe) + Wi-Fi 6E/7, 2.5G/10G NIC, Audio, NVMe & USB4_ | `4` | `0 / 10` | `░░░░░░░░░░ 0%` |
 | **L3** | **Rebuilding macOS Binaries for Native Newest macOS on Intel/AMD**<br>_Automated Ghidra/LLVM RE farm on Ryan-i9, Darwin OSS source builder, Mach-O slice relinker, #UD AVX-512/AMD MSR emulator & offline KC/DSC builder_ | `4` | `3 / 9` | `███░░░░░░░ 33%` |
 | **L4** | **Bootloader Installation, Multi-OS Dual-Booting & VM Support**<br>_Non-destructive partitioner/ESP manager, boot-loop watchdog, turnkey Proxmox/QEMU/WSL2 exporter, Looking Glass IVSHMEM display & HIL CI farm_ | `4` | `0 / 6` | `░░░░░░░░░░ 0%` |
@@ -25,7 +25,7 @@
 | **M1.1** | `L1` | Deep Hardware Telemetry & Compatibility Solver (`odb-probe` & `odb-solver`) | Weeks 1-5 | `2026-12-22` | `2/3` | `██████░░░░ 66%` | 🟡 In Progress |
 | **M1.2** | `L1` | Zero-Mac Apple CDN Installer & SDK Acquisition Engine (`odb-fetch`) | Weeks 2-6 | `2026-12-29` | `1/3` | `███░░░░░░░ 33%` | 🟡 In Progress |
 | **M1.3** | `L1` | Automated OpenCore, ACPI SSDT & Kext Synthesizer (`odb-synth`) | Weeks 4-9 | `2027-01-19` | `1/3` | `███░░░░░░░ 33%` | 🟡 In Progress |
-| **M1.4** | `L1` | Rufus-Grade Raw Disk Imager, Tauri Studio GUI & Post-Boot `odb-setup` | Weeks 6-12 | `2027-02-09` | `1/3` | `███░░░░░░░ 33%` | 🟡 In Progress |
+| **M1.4** | `L1` | Rufus-Grade Raw Disk Imager, Tauri Studio GUI & Post-Boot `odb-setup` | Weeks 6-12 | `2027-02-09` | `2/3` | `██████░░░░ 66%` | 🟡 In Progress |
 | **M2.1** | `L2` | NVIDIA Turing (`TU116` / GTX 1660 Ti) Full Bring-Up (`NVDATuring.kext`) | Weeks 3-18 | `2027-03-23` | `0/4` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
 | **M2.2** | `L2` | Multi-GPU Generalization (`OpenDarwinNV.kext` — Ampere, Ada, Blackwell) | Weeks 16-26 | `2027-05-18` | `0/2` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 | **M2.3** | `L2` | Unsupported AMD (`RDNA3`/`RDNA4` & Ryzen APU) and Intel (`Arc`/`Xe`) Graphics | Weeks 24-40 | `2027-08-24` | `0/2` | `░░░░░░░░░░ 0%` | ⚪ Planned |
@@ -39,7 +39,7 @@
 | **M4.3** | `L4` | Paravirtualized Display (`Looking Glass` IVSHMEM) & `VirtIO-FS` Shared I/O | Weeks 14-20 | `2027-04-06` | `0/1` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 | **M4.4** | `L4` | Automated Hardware-in-the-Loop (HIL) CI/CD Regression Farm | Weeks 20-40 | `2027-08-24` | `0/1` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
 
-**Overall Short-Term Goal Completion:** `8 / 37` done (`21%`), `10` actively in progress
+**Overall Short-Term Goal Completion:** `9 / 37` done (`24%`), `9` actively in progress
 
 ---
 
@@ -93,7 +93,7 @@
 - [x] ✅ **`S1.4.1`** Rufus-inspired safe raw disk imager & GPT/FAT32/HFS+ partitioner (`crates/odb-flash`) `[Weeks 6-8 -> 2027-01-12]` — *Implemented Windows raw USB flasher (CreateFileW, lock/dismount, layout wipe, read-back verification, safe_to_flash guard) alongside pure-Rust GPT+FAT32 .img builder*
   - **Kickoff:** Implement `.img`/`.qcow2` writer first on `Ryan-i9`, then add locked `\\.\PhysicalDriveN` USB flashing
   - **Hurdle:** *Windows Explorer/Defender locks newly created partitions mid-flash (ERROR_ACCESS_DENIED)* → **Mitigation:** Write Partition 1 and Partition 2 images through locked raw PhysicalDrive handle before calling IOCTL_DISK_UPDATE_PROPERTIES
-- [-] 🟡 **`S1.4.2`** OpenDarwinBoot Studio cross-platform desktop app (`Tauri 2.0` + `Rust` + `React/TS`) `[Weeks 8-11 -> 2027-02-02]` — *Scaffolded OpenDarwinBoot Studio (apps/odb-studio, Tauri 2.0 + React/TS) wired to all odb-* crates; Vite build & cargo check pass with 0 errors*
+- [x] ✅ **`S1.4.2`** OpenDarwinBoot Studio cross-platform desktop app (`Tauri 2.0` + `Rust` + `React/TS`) `[Weeks 8-11 -> 2027-02-02]` — *Built and published OpenDarwinBoot Studio v0.1.0 across Windows (NSIS installer & portable zip), macOS (.dmg & .app.tar.gz), and Linux (.deb & portable tar.gz) via Forgejo Actions release pipeline.*
   - **Kickoff:** Scaffold `apps/odb-studio` on `Ryan-i9` and connect `Scan This PC` view to `crates/odb-probe`
   - **Hurdle:** *Raw disk writing requires Administrator elevation while GUI runs unprivileged* → **Mitigation:** Spawn elevated `odb-flash-helper` binary over a named pipe only during physical disk write
 - [ ] ⬜ **`S1.4.3`** Post-boot macOS companion & 1-click toolchain installer (`odb-setup`) `[Weeks 10-12 -> 2027-02-09]`
@@ -311,3 +311,4 @@ python scripts/track.py hurdle S2.1.2 --issue "WPR2 alignment" --mitigation "Mat
 - `S1.4.1` marked `done`: Implemented Windows raw USB flasher (CreateFileW, lock/dismount, layout wipe, read-back verification, safe_to_flash guard) alongside pure-Rust GPT+FAT32 .img builder
 - `S1.2.2` marked `in_progress`: Added XAR (.pkg) header/TOC parser and PBZX chunk stream inspector to crates/odb-fetch with unit tests
 - `S3.2.2` marked `in_progress`: Implemented thin 64-bit Mach-O SHA-256 ad-hoc LC_CODE_SIGNATURE (CS_CodeDirectory v20400) signer in crates/odb-kc; verified on NVDAStartupWeb
+- `S1.4.2` marked `done`: Built and published OpenDarwinBoot Studio v0.1.0 across Windows (NSIS installer & portable zip), macOS (.dmg & .app.tar.gz), and Linux (.deb & portable tar.gz) via Forgejo Actions release pipeline.

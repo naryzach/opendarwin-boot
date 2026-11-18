@@ -378,7 +378,7 @@
       "milestone": "M1.4",
       "pillar": "L1",
       "title": "OpenDarwinBoot Studio cross-platform desktop app (`Tauri 2.0` + `Rust` + `React/TS`)",
-      "status": "in_progress",
+      "status": "done",
       "weeks": "Weeks 8-11",
       "target_date": "2027-02-02",
       "depends_on": [
@@ -391,7 +391,7 @@
           "mitigation": "Spawn elevated `odb-flash-helper` binary over a named pipe only during physical disk write"
         }
       ],
-      "note": "Scaffolded OpenDarwinBoot Studio (apps/odb-studio, Tauri 2.0 + React/TS) wired to all odb-* crates; Vite build & cargo check pass with 0 errors"
+      "note": "Built and published OpenDarwinBoot Studio v0.1.0 across Windows (NSIS installer & portable zip), macOS (.dmg & .app.tar.gz), and Linux (.deb & portable tar.gz) via Forgejo Actions release pipeline."
     },
     {
       "id": "S1.4.3",
@@ -1078,7 +1078,8 @@
         "`S1.3.2` marked `done`: Upgraded odb-synth to full OpenCore 1.0.8 schema, SMBIOS generator, OpenCore 1.0.8 binary bundling & passing ocvalidate.exe gate (0 issues)",
         "`S1.4.1` marked `done`: Implemented Windows raw USB flasher (CreateFileW, lock/dismount, layout wipe, read-back verification, safe_to_flash guard) alongside pure-Rust GPT+FAT32 .img builder",
         "`S1.2.2` marked `in_progress`: Added XAR (.pkg) header/TOC parser and PBZX chunk stream inspector to crates/odb-fetch with unit tests",
-        "`S3.2.2` marked `in_progress`: Implemented thin 64-bit Mach-O SHA-256 ad-hoc LC_CODE_SIGNATURE (CS_CodeDirectory v20400) signer in crates/odb-kc; verified on NVDAStartupWeb"
+        "`S3.2.2` marked `in_progress`: Implemented thin 64-bit Mach-O SHA-256 ad-hoc LC_CODE_SIGNATURE (CS_CodeDirectory v20400) signer in crates/odb-kc; verified on NVDAStartupWeb",
+        "`S1.4.2` marked `done`: Built and published OpenDarwinBoot Studio v0.1.0 across Windows (NSIS installer & portable zip), macOS (.dmg & .app.tar.gz), and Linux (.deb & portable tar.gz) via Forgejo Actions release pipeline."
       ]
     }
   ]
