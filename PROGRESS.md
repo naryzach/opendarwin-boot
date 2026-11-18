@@ -11,7 +11,7 @@
 
 | Pillar | Strategic Goal | Subplans | Short-Term Goals Done | Progress |
 | :--- | :--- | :---: | :---: | :---: |
-| **L1** | **Frictionless Universal Boot-Drive & Provisioning App**<br>_Zero-Mac hardware profiler, Apple CDN installer fetcher, OpenCore/ACPI synthesizer, Rufus-style raw disk flasher & Tauri Studio GUI_ | `4` | `3 / 12` | `██░░░░░░░░ 25%` |
+| **L1** | **Frictionless Universal Boot-Drive & Provisioning App**<br>_Zero-Mac hardware profiler, Apple CDN installer fetcher, OpenCore/ACPI synthesizer, Rufus-style raw disk flasher & Tauri Studio GUI_ | `4` | `5 / 12` | `████░░░░░░ 41%` |
 | **L2** | **Full Open-Source Driver Stack for All Computers & Peripherals**<br>_NVDATuring.kext (GTX 1660 Ti) -> Multi-GPU (Ampere/Ada/Blackwell, AMD RDNA3/4, Intel Arc/Xe) + Wi-Fi 6E/7, 2.5G/10G NIC, Audio, NVMe & USB4_ | `4` | `0 / 10` | `░░░░░░░░░░ 0%` |
 | **L3** | **Rebuilding macOS Binaries for Native Newest macOS on Intel/AMD**<br>_Automated Ghidra/LLVM RE farm on Ryan-i9, Darwin OSS source builder, Mach-O slice relinker, #UD AVX-512/AMD MSR emulator & offline KC/DSC builder_ | `4` | `3 / 9` | `███░░░░░░░ 33%` |
 | **L4** | **Bootloader Installation, Multi-OS Dual-Booting & VM Support**<br>_Non-destructive partitioner/ESP manager, boot-loop watchdog, turnkey Proxmox/QEMU/WSL2 exporter, Looking Glass IVSHMEM display & HIL CI farm_ | `4` | `0 / 6` | `░░░░░░░░░░ 0%` |
@@ -24,14 +24,14 @@
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :--- |
 | **M1.1** | `L1` | Deep Hardware Telemetry & Compatibility Solver (`odb-probe` & `odb-solver`) | Weeks 1-5 | `2026-12-22` | `2/3` | `██████░░░░ 66%` | 🟡 In Progress |
 | **M1.2** | `L1` | Zero-Mac Apple CDN Installer & SDK Acquisition Engine (`odb-fetch`) | Weeks 2-6 | `2026-12-29` | `1/3` | `███░░░░░░░ 33%` | 🟡 In Progress |
-| **M1.3** | `L1` | Automated OpenCore, ACPI SSDT & Kext Synthesizer (`odb-synth`) | Weeks 4-9 | `2027-01-19` | `0/3` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
-| **M1.4** | `L1` | Rufus-Grade Raw Disk Imager, Tauri Studio GUI & Post-Boot `odb-setup` | Weeks 6-12 | `2027-02-09` | `0/3` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
+| **M1.3** | `L1` | Automated OpenCore, ACPI SSDT & Kext Synthesizer (`odb-synth`) | Weeks 4-9 | `2027-01-19` | `1/3` | `███░░░░░░░ 33%` | 🟡 In Progress |
+| **M1.4** | `L1` | Rufus-Grade Raw Disk Imager, Tauri Studio GUI & Post-Boot `odb-setup` | Weeks 6-12 | `2027-02-09` | `1/3` | `███░░░░░░░ 33%` | 🟡 In Progress |
 | **M2.1** | `L2` | NVIDIA Turing (`TU116` / GTX 1660 Ti) Full Bring-Up (`NVDATuring.kext`) | Weeks 3-18 | `2027-03-23` | `0/4` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
 | **M2.2** | `L2` | Multi-GPU Generalization (`OpenDarwinNV.kext` — Ampere, Ada, Blackwell) | Weeks 16-26 | `2027-05-18` | `0/2` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 | **M2.3** | `L2` | Unsupported AMD (`RDNA3`/`RDNA4` & Ryzen APU) and Intel (`Arc`/`Xe`) Graphics | Weeks 24-40 | `2027-08-24` | `0/2` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 | **M2.4** | `L2` | Universal Peripheral, Wi-Fi 6E/7, 2.5G/10G NIC, Audio & NVMe Suite | Weeks 16-28 | `2027-06-01` | `0/2` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 | **M3.1** | `L3` | Automated XNU, Kext & `dyld_shared_cache` RE & Diff Farm (`Ryan-i9`) | Weeks 1-4 | `2026-12-15` | `3/4` | `███████░░░ 75%` | 🟡 In Progress |
-| **M3.2** | `L3` | Darwin OSS Source Rebuilder & Mach-O Removed-Slice Relinker | Weeks 18-30 | `2027-06-15` | `0/2` | `░░░░░░░░░░ 0%` | ⚪ Planned |
+| **M3.2** | `L3` | Darwin OSS Source Rebuilder & Mach-O Removed-Slice Relinker | Weeks 18-30 | `2027-06-15` | `0/2` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
 | **M3.3** | `L3` | Kernel `#UD` ISA Emulator (`AVX-512`/AMD MSR) & Apple Silicon/ANE Shims | Weeks 22-36 | `2027-07-27` | `0/2` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 | **M3.4** | `L3` | Offline Kernel Collection (`.kc`) & `dyld_shared_cache` Rebuilder | Weeks 12-18 | `2027-03-23` | `0/1` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
 | **M4.1** | `L4` | Intelligent Bootloader Manager, Safe Dual-Boot & Watchdog (`odb-bootmgr`) | Weeks 10-15 | `2027-03-02` | `0/1` | `░░░░░░░░░░ 0%` | ⚪ Planned |
@@ -39,7 +39,7 @@
 | **M4.3** | `L4` | Paravirtualized Display (`Looking Glass` IVSHMEM) & `VirtIO-FS` Shared I/O | Weeks 14-20 | `2027-04-06` | `0/1` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 | **M4.4** | `L4` | Automated Hardware-in-the-Loop (HIL) CI/CD Regression Farm | Weeks 20-40 | `2027-08-24` | `0/1` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
 
-**Overall Short-Term Goal Completion:** `6 / 37` done (`16%`), `10` actively in progress
+**Overall Short-Term Goal Completion:** `8 / 37` done (`21%`), `10` actively in progress
 
 ---
 
@@ -67,7 +67,7 @@
 - [x] ✅ **`S1.2.1`** Native Rust `osrecovery.apple.com` client with resumable Range downloads & `.chunklist` SHA-256 verification `[Weeks 2-3 -> 2026-12-08]` — *Implemented native Rust osrecovery.apple.com client, SHA-256 chunklist verifier, and swscan catalog parser in crates/odb-fetch (all tests pass)*
   - **Kickoff:** Port `macrecovery.py` handshake & 10 MB chunk verifier into `crates/odb-fetch`
   - **Hurdle:** *Apple CDN session cookies expire on slow connections* → **Mitigation:** Automatically refresh session cookie and resume via HTTP Range header from last verified chunk
-- [ ] ⬜ **`S1.2.2`** Apple `swscan` catalog parser & offline full-installer unpacker (`InstallAssistant.pkg` -> `SharedSupport.dmg`) `[Weeks 3-5 -> 2026-12-22]`
+- [-] 🟡 **`S1.2.2`** Apple `swscan` catalog parser & offline full-installer unpacker (`InstallAssistant.pkg` -> `SharedSupport.dmg`) `[Weeks 3-5 -> 2026-12-22]` — *Added XAR (.pkg) header/TOC parser and PBZX chunk stream inspector to crates/odb-fetch with unit tests*
   - **Kickoff:** Implement pure-Rust XAR + PBZX + CPIO + UDIF DMG extractor in `crates/odb-fetch`
   - **Hurdle:** *SharedSupport.dmg (~13 GB) exceeds FAT32 4 GB single-file limit* → **Mitigation:** Write dual-partition USB layout: 512 MB FAT32 ESP + HFS+/ExFAT installer volume
 - [ ] ⬜ **`S1.2.3`** Automated Apple KDK (`KdkSupportPkg`) & NVIDIA `linux-firmware` GSP blob harvester `[Weeks 5-6 -> 2026-12-29]`
@@ -80,7 +80,7 @@
 - [-] 🟡 **`S1.3.1`** Programmatic ACPI AML hotpatch compiler (`SSDT-EC`, `SSDT-USBX`, `SSDT-PLUG`, `SSDT-AWAC`, `SSDT-GPU`) `[Weeks 4-6 -> 2026-12-29]` — *Built crates/odb-synth binary AML SSDT compiler (SSDT-EC, SSDT-USBX, SSDT-PLUG, SSDT-AWAC) with verified checksums*
   - **Kickoff:** Emit binary AML tables in `crates/odb-synth` using host DSDT scope paths and verify with `iasl -d`
   - **Hurdle:** *Mismatched PCI/LPC root bridge names silently break SSDT injection* → **Mitigation:** Extract exact parent scope strings from host DSDT before emitting AML
-- [-] 🟡 **`S1.3.2`** Deterministic OpenCore `config.plist` compiler, SMBIOS generator & `ocvalidate` pre-flight gate `[Weeks 6-8 -> 2027-01-12]` — *Built OpenCore config.plist XML synthesizer in crates/odb-synth & wired odb-cli synth*
+- [x] ✅ **`S1.3.2`** Deterministic OpenCore `config.plist` compiler, SMBIOS generator & `ocvalidate` pre-flight gate `[Weeks 6-8 -> 2027-01-12]` — *Upgraded odb-synth to full OpenCore 1.0.8 schema, SMBIOS generator, OpenCore 1.0.8 binary bundling & passing ocvalidate.exe gate (0 issues)*
   - **Kickoff:** Serialize `config.plist` in `crates/odb-synth` and verify zero warnings with bundled `ocvalidate` 1.0.8
   - **Hurdle:** *Schema drift between OpenCore releases causes boot halts* → **Mitigation:** Lock OpenCore version and matching `ocvalidate` binary in `catalog/opencore-lock.json`
 - [ ] ⬜ **`S1.3.3`** Kext dependency graph resolver & artifact cache manager (`Lilu` -> `VirtualSMC` -> `NVDATuring` / plugins) `[Weeks 7-9 -> 2027-01-19]`
@@ -90,7 +90,7 @@
 #### M1.4 — Rufus-Grade Raw Disk Imager, Tauri Studio GUI & Post-Boot `odb-setup` (Weeks 6-12 | Target: `2027-02-09`)
 *Exit Gate:* Desktop GUI scans PC, builds EFI, flashes verified GPT/FAT32/HFS+ USB or `.img`, and runs `odb-setup` post-boot
 
-- [-] 🟡 **`S1.4.1`** Rufus-inspired safe raw disk imager & GPT/FAT32/HFS+ partitioner (`crates/odb-flash`) `[Weeks 6-8 -> 2027-01-12]` — *Built pure-Rust GPT + FAT32 boot image writer & Windows/Linux target drive enumerator in crates/odb-flash (verified 64 MB boot image build & drive safety checks on Ryan-i9)*
+- [x] ✅ **`S1.4.1`** Rufus-inspired safe raw disk imager & GPT/FAT32/HFS+ partitioner (`crates/odb-flash`) `[Weeks 6-8 -> 2027-01-12]` — *Implemented Windows raw USB flasher (CreateFileW, lock/dismount, layout wipe, read-back verification, safe_to_flash guard) alongside pure-Rust GPT+FAT32 .img builder*
   - **Kickoff:** Implement `.img`/`.qcow2` writer first on `Ryan-i9`, then add locked `\\.\PhysicalDriveN` USB flashing
   - **Hurdle:** *Windows Explorer/Defender locks newly created partitions mid-flash (ERROR_ACCESS_DENIED)* → **Mitigation:** Write Partition 1 and Partition 2 images through locked raw PhysicalDrive handle before calling IOCTL_DISK_UPDATE_PROPERTIES
 - [-] 🟡 **`S1.4.2`** OpenDarwinBoot Studio cross-platform desktop app (`Tauri 2.0` + `Rust` + `React/TS`) `[Weeks 8-11 -> 2027-02-02]` — *Scaffolded OpenDarwinBoot Studio (apps/odb-studio, Tauri 2.0 + React/TS) wired to all odb-* crates; Vite build & cargo check pass with 0 errors*
@@ -169,7 +169,7 @@
 - [ ] ⬜ **`S3.2.1`** Automated Darwin OSS builder (`xnu`, `IOGraphics`, `IOPCIFamily`, `dyld`) with Intel/AMD x86_64 optimizations `[Weeks 18-24 -> 2027-05-04]`
   - **Kickoff:** Compile `references/IOGraphics` (`IOFramebuffer.kext`) against Monterey KDK headers
   - **Hurdle:** *Public `apple-oss-distributions` omits certain `PrivateHeaders`* → **Mitigation:** Overlay missing headers from matching Apple KDKs in `darwin-sdk-overlay/`
-- [ ] ⬜ **`S3.2.2`** Mach-O binary surgical relinker & removed `x86_64` slice transporter (`crates/odb-macho`) `[Weeks 24-30 -> 2027-06-15]`
+- [-] 🟡 **`S3.2.2`** Mach-O binary surgical relinker & removed `x86_64` slice transporter (`crates/odb-macho`) `[Weeks 24-30 -> 2027-06-15]` — *Implemented thin 64-bit Mach-O SHA-256 ad-hoc LC_CODE_SIGNATURE (CS_CodeDirectory v20400) signer in crates/odb-kc; verified on NVDAStartupWeb*
   - **Kickoff:** Build `crates/odb-macho` on `Ryan-i9` supporting Mach-O symbol/vtable fixups and ad-hoc `LC_CODE_SIGNATURE` signing
   - **Hurdle:** *`LC_DYLD_CHAINED_FIXUPS` pointer chains break on naive binary edits* → **Mitigation:** Parse and re-emit valid `DYLD_CHAINED_PTR_64` chains in `crates/odb-macho`
 
@@ -307,3 +307,7 @@ python scripts/track.py hurdle S2.1.2 --issue "WPR2 alignment" --mitigation "Mat
 - `S3.1.4` marked `in_progress`: Built tools/re-farm/vtable_diff.py and indexed NVDAResmanWeb (4 classes, 8 vtables) & GeForceWeb (140 classes, 218 vtables) on Ryan-i9
 - `S3.4.1` marked `in_progress`: Built crates/odb-kc Mach-O & MH_FILESET (.kc) inspector; verified against real NVDAStartupWeb Mach-O kext
 - `S4.4.1` marked `in_progress`: Added .forgejo/workflows/ci.yml running cargo test --workspace and tracker validation on Forgejo linux runner
+- `S1.3.2` marked `done`: Upgraded odb-synth to full OpenCore 1.0.8 schema, SMBIOS generator, OpenCore 1.0.8 binary bundling & passing ocvalidate.exe gate (0 issues)
+- `S1.4.1` marked `done`: Implemented Windows raw USB flasher (CreateFileW, lock/dismount, layout wipe, read-back verification, safe_to_flash guard) alongside pure-Rust GPT+FAT32 .img builder
+- `S1.2.2` marked `in_progress`: Added XAR (.pkg) header/TOC parser and PBZX chunk stream inspector to crates/odb-fetch with unit tests
+- `S3.2.2` marked `in_progress`: Implemented thin 64-bit Mach-O SHA-256 ad-hoc LC_CODE_SIGNATURE (CS_CodeDirectory v20400) signer in crates/odb-kc; verified on NVDAStartupWeb

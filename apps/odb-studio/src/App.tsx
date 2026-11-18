@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 type Tab = "scan" | "efi" | "flash" | "lab";
 
@@ -55,8 +56,25 @@ export default function App() {
   const [profile, setProfile] = useState<HardwareProfile | null>(null);
   const [plan, setPlan] = useState<BuildPlan | null>(null);
   const [drives, setDrives] = useState<TargetDriveInfo[]>([]);
+  const [selectedUsb, setSelectedUsb] = useState("");
+  const [bundleOpenCore, setBundleOpenCore] = useState(true);
   const [machoPath, setMachoPath] = useState("");
+  const [signIdent, setSignIdent] = useState("org.opendarwinboot.signed");
+  const [flashPct, setFlashPct] = useState<number | null>(null);
   const [logOut, setLogOut] = useState<string>("Ready. Click 'Scan This Machine' to begin.");
+
+  useEffect(() => {
+    const unlisten1 = listen<{ pct: number }>("flash-progress", (e) => {
+      setFlashPct(e.payload.pct);
+    });
+    const unlisten2 = listen<string>("odb-status", (e) => {
+      setLogOut((prev) => `${e.payload}\n${prev}`);
+    });
+    return () => {
+      unlisten1.then((f) => f());
+      unlisten2.then((f) => f());
+    };
+  }, []);
 
   async function runScan() {
     setBusy(true);
@@ -65,7 +83,7 @@ export default function App() {
       setProfile(p);
       const b = await invoke<BuildPlan>("cmd_solve_plan", {
         targetMacos: targetMacOS,
-        catalogPath: "../../drivers/gpu-catalog.json",
+        catalogPath: null,
       });
       setPlan(b);
       setLogOut(JSON.stringify({ profile: p, plan: b }, null, 2));
@@ -83,6 +101,23 @@ export default function App() {
         targetMacos: targetMacOS,
         outputDir: "../../build/studio_efi",
         lpcScope: null,
+        cacheDir: bundleOpenCore ? "../../build/cache" : null,
+      });
+      setLogOut(JSON.stringify(res, null, 2));
+    } catch (e) {
+      setLogOut(`Error: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runFetchRecovery() {
+    setBusy(true);
+    try {
+      const slug = targetMacOS.split("-")[0];
+      const res = await invoke("cmd_fetch_recovery", {
+        osSlug: slug,
+        outputDir: "../../build/studio_recovery",
       });
       setLogOut(JSON.stringify(res, null, 2));
     } catch (e) {
@@ -97,6 +132,8 @@ export default function App() {
     try {
       const d = await invoke<TargetDriveInfo[]>("cmd_list_drives");
       setDrives(d);
+      const safe = d.find((x) => x.safe_to_flash);
+      if (safe) setSelectedUsb(safe.device_path);
       setLogOut(JSON.stringify(d, null, 2));
     } catch (e) {
       setLogOut(`Error: ${String(e)}`);
@@ -123,11 +160,45 @@ export default function App() {
     }
   }
 
+  async function runFlashUsb() {
+    if (!selectedUsb) return;
+    setBusy(true);
+    setFlashPct(0);
+    try {
+      const res = await invoke("cmd_flash_usb", {
+        imagePath: "../../build/studio_opendarwin.img",
+        devicePath: selectedUsb,
+      });
+      setLogOut(JSON.stringify(res, null, 2));
+    } catch (e) {
+      setLogOut(`Error: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function runInspectMacho() {
     if (!machoPath.trim()) return;
     setBusy(true);
     try {
       const res = await invoke("cmd_inspect_macho", { path: machoPath.trim() });
+      setLogOut(JSON.stringify(res, null, 2));
+    } catch (e) {
+      setLogOut(`Error: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runSignMacho() {
+    if (!machoPath.trim()) return;
+    setBusy(true);
+    try {
+      const res = await invoke("cmd_sign_macho", {
+        inputPath: machoPath.trim(),
+        outputPath: `${machoPath.trim()}.signed`,
+        identifier: signIdent.trim(),
+      });
       setLogOut(JSON.stringify(res, null, 2));
     } catch (e) {
       setLogOut(`Error: ${String(e)}`);
@@ -220,13 +291,23 @@ export default function App() {
 
         {tab === "efi" && (
           <div className="card" style={{ marginBottom: 18 }}>
-            <h3>Synthesize OpenCore EFI + ACPI Hotpatches</h3>
+            <h3>Synthesize OpenCore 1.0.8 EFI + ACPI Hotpatches + ocvalidate</h3>
+            <div className="row" style={{ marginBottom: 10 }}>
+              <label className="row" style={{ fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={bundleOpenCore}
+                  onChange={(e) => setBundleOpenCore(e.target.checked)}
+                />
+                Download &amp; Bundle OpenCore 1.0.8 + Validate with ocvalidate
+              </label>
+            </div>
             <div className="row">
               <button className="btn" onClick={runSynthesize} disabled={busy}>
-                Build EFI Bundle
+                Build &amp; Validate EFI
               </button>
               <span style={{ color: "var(--muted)", fontSize: 13 }}>
-                Generates SSDT-EC, SSDT-USBX, SSDT-PLUG, SSDT-AWAC &amp; config.plist for {targetMacOS}.
+                Target: {targetMacOS}
               </span>
             </div>
           </div>
@@ -234,15 +315,28 @@ export default function App() {
 
         {tab === "flash" && (
           <div className="card" style={{ marginBottom: 18 }}>
-            <h3>Target Drives &amp; GPT/FAT32 Boot Image Builder</h3>
+            <h3>Apple CDN Recovery, GPT/FAT32 Imager &amp; USB Flasher</h3>
             <div className="row" style={{ marginBottom: 12 }}>
+              <button className="btn secondary" onClick={runFetchRecovery} disabled={busy}>
+                1. Fetch Apple Recovery
+              </button>
               <button className="btn secondary" onClick={runListDrives} disabled={busy}>
-                Refresh Physical Drives
+                2. Scan Drives
               </button>
               <button className="btn" onClick={runBuildImage} disabled={busy}>
-                Build Bootable .img
+                3. Build Bootable .img
               </button>
+              {selectedUsb && (
+                <button className="btn" onClick={runFlashUsb} disabled={busy}>
+                  4. Flash USB ({selectedUsb})
+                </button>
+              )}
             </div>
+            {flashPct !== null && (
+              <div style={{ marginBottom: 10, color: "var(--green)" }}>
+                Flash progress: {flashPct}%
+              </div>
+            )}
             {drives.map((d) => (
               <div key={d.device_path} style={{ padding: "6px 0", borderTop: "1px solid var(--border)" }}>
                 <strong>{d.device_path}</strong> — {d.model} ({d.bus_type}, {(d.size_bytes / 1e9).toFixed(1)} GB){" "}
@@ -256,16 +350,27 @@ export default function App() {
 
         {tab === "lab" && (
           <div className="card" style={{ marginBottom: 18 }}>
-            <h3>Mach-O &amp; KernelCollection (.kc MH_FILESET) Inspector</h3>
-            <div className="row">
+            <h3>Mach-O, KernelCollection (.kc) &amp; Ad-Hoc Signer</h3>
+            <div className="row" style={{ marginBottom: 10 }}>
               <input
                 style={{ flex: 1, minWidth: 280 }}
                 placeholder="Path to Mach-O kext or BootKernelExtensions.kc..."
                 value={machoPath}
                 onChange={(e) => setMachoPath(e.target.value)}
               />
+              <input
+                style={{ width: 240 }}
+                placeholder="Signing identifier"
+                value={signIdent}
+                onChange={(e) => setSignIdent(e.target.value)}
+              />
+            </div>
+            <div className="row">
               <button className="btn" onClick={runInspectMacho} disabled={busy}>
                 Inspect Binary
+              </button>
+              <button className="btn secondary" onClick={runSignMacho} disabled={busy}>
+                Ad-Hoc SHA-256 Sign
               </button>
             </div>
           </div>

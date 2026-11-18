@@ -1,0 +1,31 @@
+{
+  "opencore_version": "1.0.8",
+  "opencore_release_url": "https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip",
+  "hfsplus_efi_url": "https://github.com/acidanthera/OcBinaryData/raw/master/Drivers/HfsPlus.efi",
+  "kexts": [
+    {
+      "name": "Lilu.kext",
+      "repo": "acidanthera/Lilu",
+      "version": "1.7.0",
+      "url": "https://github.com/acidanthera/Lilu/releases/download/1.7.0/Lilu-1.7.0-RELEASE.zip"
+    },
+    {
+      "name": "VirtualSMC.kext",
+      "repo": "acidanthera/VirtualSMC",
+      "version": "1.3.4",
+      "url": "https://github.com/acidanthera/VirtualSMC/releases/download/1.3.4/VirtualSMC-1.3.4-RELEASE.zip"
+    },
+    {
+      "name": "WhateverGreen.kext",
+      "repo": "acidanthera/WhateverGreen",
+      "version": "1.6.9",
+      "url": "https://github.com/acidanthera/WhateverGreen/releases/download/1.6.9/WhateverGreen-1.6.9-RELEASE.zip"
+    },
+    {
+      "name": "AppleALC.kext",
+      "repo": "acidanthera/AppleALC",
+      "version": "1.9.3",
+      "url": "https://github.com/acidanthera/AppleALC/releases/download/1.9.3/AppleALC-1.9.3-RELEASE.zip"
+    }
+  ]
+}

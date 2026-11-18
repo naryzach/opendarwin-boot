@@ -10,3 +10,5 @@ odb-solver = { path = "../odb-solver" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+ureq = "2.10"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }

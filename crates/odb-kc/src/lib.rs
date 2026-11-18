@@ -1,15 +1,21 @@
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 const MH_MAGIC_64: u32 = 0xFEED_FACF;
 const FAT_MAGIC: u32 = 0xCAFE_BABE;
 const FAT_CIGAM: u32 = 0xBEBA_FECA;
 const MH_FILESET: u32 = 0x0C;
+const LC_SEGMENT_64: u32 = 0x19;
 const LC_FILESET_ENTRY: u32 = 0x8000_0035;
 const LC_CODE_SIGNATURE: u32 = 0x1D;
 const LC_BUILD_VERSION: u32 = 0x32;
 const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
+
+const CSMAGIC_EMBEDDED_SIGNATURE: u32 = 0xFADE_0CC0;
+const CSMAGIC_CODEDIRECTORY: u32 = 0xFADE_0C02;
+const CS_ADHOC: u32 = 0x0000_0002;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FilesetEntryInfo {
@@ -135,6 +141,168 @@ pub fn inspect_macho_file(path: &Path) -> Result<MachOInspectResult> {
     inspect_macho_bytes(&bytes)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdHocSignSummary {
+    pub identifier: String,
+    pub code_limit: u32,
+    pub code_slots: u32,
+    pub signature_offset: u32,
+    pub signature_size: u32,
+}
+
+/// Build an Apple CS_SuperBlob containing a SHA-256 Ad-Hoc CS_CodeDirectory (v20400).
+pub fn build_adhoc_superblob(code_bytes: &[u8], identifier: &str) -> Vec<u8> {
+    const PAGE_SIZE: usize = 4096;
+    let code_limit = code_bytes.len() as u32;
+    let n_code_slots = ((code_bytes.len() + PAGE_SIZE - 1) / PAGE_SIZE).max(1) as u32;
+
+    // CodeDirectory v20400 header is 88 bytes
+    let ident_bytes = identifier.as_bytes();
+    let ident_offset = 88u32;
+    let hash_offset = ident_offset + ident_bytes.len() as u32 + 1;
+    let cd_size = hash_offset + n_code_slots * 32;
+
+    let mut cd = Vec::with_capacity(cd_size as usize);
+    cd.extend_from_slice(&CSMAGIC_CODEDIRECTORY.to_be_bytes()); // magic
+    cd.extend_from_slice(&cd_size.to_be_bytes()); // length
+    cd.extend_from_slice(&0x0002_0400u32.to_be_bytes()); // version 20400
+    cd.extend_from_slice(&CS_ADHOC.to_be_bytes()); // flags = adhoc
+    cd.extend_from_slice(&hash_offset.to_be_bytes()); // hashOffset
+    cd.extend_from_slice(&ident_offset.to_be_bytes()); // identOffset
+    cd.extend_from_slice(&0u32.to_be_bytes()); // nSpecialSlots
+    cd.extend_from_slice(&n_code_slots.to_be_bytes()); // nCodeSlots
+    cd.extend_from_slice(&code_limit.to_be_bytes()); // codeLimit
+    cd.push(32); // hashSize = 32 (SHA-256)
+    cd.push(2); // hashType = 2 (SHA-256)
+    cd.push(0); // platform
+    cd.push(12); // pageSize = log2(4096) = 12
+    cd.extend_from_slice(&0u32.to_be_bytes()); // spare2
+    cd.extend_from_slice(&0u32.to_be_bytes()); // scatterOffset
+    cd.extend_from_slice(&0u32.to_be_bytes()); // teamOffset
+    cd.extend_from_slice(&0u32.to_be_bytes()); // spare3
+    cd.extend_from_slice(&0u64.to_be_bytes()); // codeLimit64
+    cd.extend_from_slice(&0u64.to_be_bytes()); // execSegBase
+    cd.extend_from_slice(&0u64.to_be_bytes()); // execSegLimit
+    cd.extend_from_slice(&0u64.to_be_bytes()); // execSegFlags
+    assert_eq!(cd.len(), 88);
+
+    cd.extend_from_slice(ident_bytes);
+    cd.push(0);
+
+    for chunk in code_bytes.chunks(PAGE_SIZE) {
+        let digest: [u8; 32] = Sha256::digest(chunk).into();
+        cd.extend_from_slice(&digest);
+    }
+
+    // SuperBlob header (12 bytes) + 1 BlobIndex (8 bytes) + CodeDirectory
+    let sb_size = (20 + cd.len()) as u32;
+    let mut sb = Vec::with_capacity(sb_size as usize);
+    sb.extend_from_slice(&CSMAGIC_EMBEDDED_SIGNATURE.to_be_bytes());
+    sb.extend_from_slice(&sb_size.to_be_bytes());
+    sb.extend_from_slice(&1u32.to_be_bytes()); // count = 1
+    sb.extend_from_slice(&0u32.to_be_bytes()); // CSSLOT_CODEDIRECTORY = 0
+    sb.extend_from_slice(&20u32.to_be_bytes()); // offset
+    sb.extend_from_slice(&cd);
+    sb
+}
+
+/// Replace or append an Ad-Hoc `LC_CODE_SIGNATURE` on a single-slice 64-bit Mach-O binary.
+pub fn sign_macho_adhoc_bytes(data: &[u8], identifier: &str) -> Result<(Vec<u8>, AdHocSignSummary)> {
+    if data.len() < 32 || read_u32_le(data, 0) != MH_MAGIC_64 {
+        bail!("Ad-hoc signing currently requires a thin 64-bit Mach-O (0xFEEDFACF)");
+    }
+
+    let mut out = data.to_vec();
+    let ncmds = read_u32_le(&out, 16);
+    let sizeofcmds = read_u32_le(&out, 20);
+
+    let mut pos = 32usize;
+    let mut existing_cs_cmd: Option<usize> = None;
+    let mut existing_cs_off: Option<usize> = None;
+    let mut linkedit_cmd: Option<usize> = None;
+    let mut first_section_off = usize::MAX;
+
+    for _ in 0..ncmds {
+        let cmd = read_u32_le(&out, pos);
+        let cmdsize = read_u32_le(&out, pos + 4) as usize;
+        if cmd == LC_CODE_SIGNATURE && cmdsize >= 16 {
+            existing_cs_cmd = Some(pos);
+            existing_cs_off = Some(read_u32_le(&out, pos + 8) as usize);
+        } else if cmd == LC_SEGMENT_64 && cmdsize >= 72 {
+            let segname = &out[pos + 8..pos + 24];
+            if segname.starts_with(b"__LINKEDIT\0") {
+                linkedit_cmd = Some(pos);
+            }
+            let nsects = read_u32_le(&out, pos + 64) as usize;
+            let mut sp = pos + 72;
+            for _ in 0..nsects {
+                if sp + 80 <= pos + cmdsize {
+                    let sect_off = read_u32_le(&out, sp + 48) as usize;
+                    if sect_off > 0 && sect_off < first_section_off {
+                        first_section_off = sect_off;
+                    }
+                    sp += 80;
+                }
+            }
+        }
+        pos += cmdsize;
+    }
+
+    // Truncate old signature payload if re-signing
+    let code_end_raw = existing_cs_off.unwrap_or(out.len()).min(out.len());
+    out.truncate(code_end_raw);
+    while out.len() % 16 != 0 {
+        out.push(0);
+    }
+    let sig_off = out.len() as u32;
+
+    if let Some(cs_pos) = existing_cs_cmd {
+        out[cs_pos + 8..cs_pos + 12].copy_from_slice(&sig_off.to_le_bytes());
+        // datasize patched after superblob length is known
+    } else {
+        let cmds_end = 32 + sizeofcmds as usize;
+        if cmds_end + 16 > first_section_off {
+            bail!("Insufficient headerpad space to insert new LC_CODE_SIGNATURE");
+        }
+        out[cmds_end..cmds_end + 4].copy_from_slice(&LC_CODE_SIGNATURE.to_le_bytes());
+        out[cmds_end + 4..cmds_end + 8].copy_from_slice(&16u32.to_le_bytes());
+        out[cmds_end + 8..cmds_end + 12].copy_from_slice(&sig_off.to_le_bytes());
+        out[16..20].copy_from_slice(&(ncmds + 1).to_le_bytes());
+        out[20..24].copy_from_slice(&(sizeofcmds + 16).to_le_bytes());
+    }
+
+    // Compute CodeDirectory over [0..sig_off] with temporary datasize updated after?
+    // Set provisional datasize first so the header bytes match hashed bytes!
+    let provisional_sb = build_adhoc_superblob(&out[..sig_off as usize], identifier);
+    let sig_size = provisional_sb.len() as u32;
+
+    let cs_pos = existing_cs_cmd.unwrap_or(32 + sizeofcmds as usize);
+    out[cs_pos + 12..cs_pos + 16].copy_from_slice(&sig_size.to_le_bytes());
+
+    if let Some(le_pos) = linkedit_cmd {
+        let fileoff = read_u64_le(&out, le_pos + 40);
+        let new_filesize = (sig_off as u64 + sig_size as u64).saturating_sub(fileoff);
+        let new_vmsize = ((new_filesize + 4095) / 4096) * 4096;
+        out[le_pos + 32..le_pos + 40].copy_from_slice(&new_vmsize.to_le_bytes());
+        out[le_pos + 48..le_pos + 56].copy_from_slice(&new_filesize.to_le_bytes());
+    }
+
+    let final_sb = build_adhoc_superblob(&out[..sig_off as usize], identifier);
+    out.extend_from_slice(&final_sb);
+
+    let slots = ((sig_off as usize + 4095) / 4096).max(1) as u32;
+    Ok((
+        out,
+        AdHocSignSummary {
+            identifier: identifier.to_string(),
+            code_limit: sig_off,
+            code_slots: slots,
+            signature_offset: sig_off,
+            signature_size: final_sb.len() as u32,
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +329,21 @@ mod tests {
         assert_eq!(res.cpu_type, "x86_64");
         assert_eq!(res.fileset_entries.len(), 1);
         assert_eq!(res.fileset_entries[0].entry_id, "org.opendarwinboot.NVDATuring");
+    }
+
+    #[test]
+    fn test_adhoc_macho_signing() {
+        let mut buf = vec![0u8; 4096];
+        buf[0..4].copy_from_slice(&MH_MAGIC_64.to_le_bytes());
+        buf[4..8].copy_from_slice(&0x0100_0007u32.to_le_bytes());
+        buf[12..16].copy_from_slice(&0x0Bu32.to_le_bytes()); // MH_KEXT_BUNDLE
+        buf[16..20].copy_from_slice(&0u32.to_le_bytes());
+        buf[20..24].copy_from_slice(&0u32.to_le_bytes());
+
+        let (signed, summary) = sign_macho_adhoc_bytes(&buf, "org.opendarwinboot.test").unwrap();
+        let parsed = inspect_macho_bytes(&signed).unwrap();
+        assert!(parsed.has_code_signature);
+        assert_eq!(summary.code_slots, 1);
+        assert_eq!(summary.signature_offset, 4096);
     }
 }

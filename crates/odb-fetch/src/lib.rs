@@ -1,4 +1,5 @@
 use anyhow::{bail, Context, Result};
+use flate2::read::ZlibDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -381,6 +382,92 @@ pub fn parse_swscan_installers(catalog_xml: &str) -> Vec<SwScanProduct> {
     results
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct XarPkgSummary {
+    pub header_size: u16,
+    pub version: u16,
+    pub toc_compressed_len: u64,
+    pub toc_uncompressed_len: u64,
+    pub heap_offset: u64,
+    pub toc_file_names: Vec<String>,
+}
+
+/// Parse an Apple XAR (.pkg) header, decompress its XML TOC, and list contained file entries.
+pub fn inspect_xar_pkg(path: &Path) -> Result<XarPkgSummary> {
+    let mut f = File::open(path)?;
+    let mut hdr = [0u8; 28];
+    f.read_exact(&mut hdr)?;
+    if &hdr[0..4] != b"xar!" {
+        bail!("Not an Apple XAR (.pkg) archive");
+    }
+    let header_size = u16::from_be_bytes([hdr[4], hdr[5]]);
+    let version = u16::from_be_bytes([hdr[6], hdr[7]]);
+    let toc_comp_len = u64::from_be_bytes(hdr[8..16].try_into()?);
+    let toc_uncomp_len = u64::from_be_bytes(hdr[16..24].try_into()?);
+
+    if header_size > 28 {
+        let mut skip = vec![0u8; (header_size - 28) as usize];
+        f.read_exact(&mut skip)?;
+    }
+
+    let mut comp_toc = vec![0u8; toc_comp_len as usize];
+    f.read_exact(&mut comp_toc)?;
+    let mut decoder = ZlibDecoder::new(&comp_toc[..]);
+    let mut toc_xml = String::new();
+    decoder.read_to_string(&mut toc_xml)?;
+
+    let mut names = Vec::new();
+    for seg in toc_xml.split("<name>") {
+        if let Some((n, _)) = seg.split_once("</name>") {
+            let trimmed = n.trim();
+            if !trimmed.is_empty() && !names.iter().any(|x| x == trimmed) {
+                names.push(trimmed.to_string());
+            }
+        }
+    }
+
+    Ok(XarPkgSummary {
+        header_size,
+        version,
+        toc_compressed_len: toc_comp_len,
+        toc_uncompressed_len: toc_uncomp_len,
+        heap_offset: header_size as u64 + toc_comp_len,
+        toc_file_names: names,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PbzxChunkInfo {
+    pub flags: u64,
+    pub compressed_size: u64,
+    pub is_lzma_xz: bool,
+}
+
+/// Inspect an Apple `pbzx` payload stream header and chunk descriptors.
+pub fn inspect_pbzx_bytes(data: &[u8]) -> Result<Vec<PbzxChunkInfo>> {
+    if data.len() < 12 || &data[0..4] != b"pbzx" {
+        bail!("Not a pbzx stream");
+    }
+    let mut pos = 12usize; // 4-byte magic + 8-byte global flags
+    let mut chunks = Vec::new();
+    while pos + 16 <= data.len() {
+        let flags = u64::from_be_bytes(data[pos..pos + 8].try_into()?);
+        let size = u64::from_be_bytes(data[pos + 8..pos + 16].try_into()?);
+        pos += 16;
+        if pos + (size as usize) > data.len() {
+            break;
+        }
+        let is_xz = size >= 6 && &data[pos..pos + 6] == b"\xFD7zXZ\x00";
+        chunks.push(PbzxChunkInfo {
+            flags,
+            compressed_size: size,
+            is_lzma_xz: is_xz,
+        });
+        pos += size as usize;
+    }
+    Ok(chunks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,5 +518,41 @@ mod tests {
             .as_deref()
             .unwrap()
             .ends_with("InstallAssistant.pkg"));
+    }
+
+    #[test]
+    fn test_xar_and_pbzx_inspect() {
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+
+        let toc_xml = b"<xar><toc><file><name>Distribution</name></file><file><name>Payload</name></file></toc></xar>";
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(toc_xml).unwrap();
+        let comp = enc.finish().unwrap();
+
+        let mut xar = Vec::new();
+        xar.extend_from_slice(b"xar!");
+        xar.extend_from_slice(&28u16.to_be_bytes());
+        xar.extend_from_slice(&1u16.to_be_bytes());
+        xar.extend_from_slice(&(comp.len() as u64).to_be_bytes());
+        xar.extend_from_slice(&(toc_xml.len() as u64).to_be_bytes());
+        xar.extend_from_slice(&1u32.to_be_bytes());
+        xar.extend_from_slice(&comp);
+
+        let tmp = std::env::temp_dir().join("odb_xar_test.pkg");
+        std::fs::write(&tmp, &xar).unwrap();
+        let summary = inspect_xar_pkg(&tmp).unwrap();
+        assert_eq!(summary.toc_file_names, vec!["Distribution", "Payload"]);
+        let _ = std::fs::remove_file(&tmp);
+
+        let mut pbzx = Vec::new();
+        pbzx.extend_from_slice(b"pbzx");
+        pbzx.extend_from_slice(&0x0010_0000u64.to_be_bytes());
+        pbzx.extend_from_slice(&0x0000_0001u64.to_be_bytes());
+        pbzx.extend_from_slice(&6u64.to_be_bytes());
+        pbzx.extend_from_slice(b"\xFD7zXZ\x00");
+        let chunks = inspect_pbzx_bytes(&pbzx).unwrap();
+        assert_eq!(chunks.len(), 1);
+        assert!(chunks[0].is_lzma_xz);
     }
 }

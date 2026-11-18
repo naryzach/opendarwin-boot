@@ -256,7 +256,7 @@
       "milestone": "M1.2",
       "pillar": "L1",
       "title": "Apple `swscan` catalog parser & offline full-installer unpacker (`InstallAssistant.pkg` -> `SharedSupport.dmg`)",
-      "status": "todo",
+      "status": "in_progress",
       "weeks": "Weeks 3-5",
       "target_date": "2026-12-22",
       "depends_on": [
@@ -269,7 +269,7 @@
           "mitigation": "Write dual-partition USB layout: 512 MB FAT32 ESP + HFS+/ExFAT installer volume"
         }
       ],
-      "note": ""
+      "note": "Added XAR (.pkg) header/TOC parser and PBZX chunk stream inspector to crates/odb-fetch with unit tests"
     },
     {
       "id": "S1.2.3",
@@ -316,7 +316,7 @@
       "milestone": "M1.3",
       "pillar": "L1",
       "title": "Deterministic OpenCore `config.plist` compiler, SMBIOS generator & `ocvalidate` pre-flight gate",
-      "status": "in_progress",
+      "status": "done",
       "weeks": "Weeks 6-8",
       "target_date": "2027-01-12",
       "depends_on": [
@@ -330,7 +330,7 @@
           "mitigation": "Lock OpenCore version and matching `ocvalidate` binary in `catalog/opencore-lock.json`"
         }
       ],
-      "note": "Built OpenCore config.plist XML synthesizer in crates/odb-synth & wired odb-cli synth"
+      "note": "Upgraded odb-synth to full OpenCore 1.0.8 schema, SMBIOS generator, OpenCore 1.0.8 binary bundling & passing ocvalidate.exe gate (0 issues)"
     },
     {
       "id": "S1.3.3",
@@ -357,7 +357,7 @@
       "milestone": "M1.4",
       "pillar": "L1",
       "title": "Rufus-inspired safe raw disk imager & GPT/FAT32/HFS+ partitioner (`crates/odb-flash`)",
-      "status": "in_progress",
+      "status": "done",
       "weeks": "Weeks 6-8",
       "target_date": "2027-01-12",
       "depends_on": [
@@ -371,7 +371,7 @@
           "mitigation": "Write Partition 1 and Partition 2 images through locked raw PhysicalDrive handle before calling IOCTL_DISK_UPDATE_PROPERTIES"
         }
       ],
-      "note": "Built pure-Rust GPT + FAT32 boot image writer & Windows/Linux target drive enumerator in crates/odb-flash (verified 64 MB boot image build & drive safety checks on Ryan-i9)"
+      "note": "Implemented Windows raw USB flasher (CreateFileW, lock/dismount, layout wipe, read-back verification, safe_to_flash guard) alongside pure-Rust GPT+FAT32 .img builder"
     },
     {
       "id": "S1.4.2",
@@ -703,7 +703,7 @@
       "milestone": "M3.2",
       "pillar": "L3",
       "title": "Mach-O binary surgical relinker & removed `x86_64` slice transporter (`crates/odb-macho`)",
-      "status": "todo",
+      "status": "in_progress",
       "weeks": "Weeks 24-30",
       "target_date": "2027-06-15",
       "depends_on": [
@@ -716,7 +716,7 @@
           "mitigation": "Parse and re-emit valid `DYLD_CHAINED_PTR_64` chains in `crates/odb-macho`"
         }
       ],
-      "note": ""
+      "note": "Implemented thin 64-bit Mach-O SHA-256 ad-hoc LC_CODE_SIGNATURE (CS_CodeDirectory v20400) signer in crates/odb-kc; verified on NVDAStartupWeb"
     },
     {
       "id": "S3.3.1",
@@ -1074,7 +1074,11 @@
         "`S1.4.2` marked `in_progress`: Scaffolded OpenDarwinBoot Studio (apps/odb-studio, Tauri 2.0 + React/TS) wired to all odb-* crates; Vite build & cargo check pass with 0 errors",
         "`S3.1.4` marked `in_progress`: Built tools/re-farm/vtable_diff.py and indexed NVDAResmanWeb (4 classes, 8 vtables) & GeForceWeb (140 classes, 218 vtables) on Ryan-i9",
         "`S3.4.1` marked `in_progress`: Built crates/odb-kc Mach-O & MH_FILESET (.kc) inspector; verified against real NVDAStartupWeb Mach-O kext",
-        "`S4.4.1` marked `in_progress`: Added .forgejo/workflows/ci.yml running cargo test --workspace and tracker validation on Forgejo linux runner"
+        "`S4.4.1` marked `in_progress`: Added .forgejo/workflows/ci.yml running cargo test --workspace and tracker validation on Forgejo linux runner",
+        "`S1.3.2` marked `done`: Upgraded odb-synth to full OpenCore 1.0.8 schema, SMBIOS generator, OpenCore 1.0.8 binary bundling & passing ocvalidate.exe gate (0 issues)",
+        "`S1.4.1` marked `done`: Implemented Windows raw USB flasher (CreateFileW, lock/dismount, layout wipe, read-back verification, safe_to_flash guard) alongside pure-Rust GPT+FAT32 .img builder",
+        "`S1.2.2` marked `in_progress`: Added XAR (.pkg) header/TOC parser and PBZX chunk stream inspector to crates/odb-fetch with unit tests",
+        "`S3.2.2` marked `in_progress`: Implemented thin 64-bit Mach-O SHA-256 ad-hoc LC_CODE_SIGNATURE (CS_CodeDirectory v20400) signer in crates/odb-kc; verified on NVDAStartupWeb"
       ]
     }
   ]

@@ -312,6 +312,221 @@ pub fn build_bootable_gpt_image(
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlashSummary {
+    pub device_path: String,
+    pub bytes_written: u64,
+    pub verified_ok: bool,
+}
+
+/// Safely flash a raw boot image onto a verified removable USB physical drive.
+/// Refuses to write to any non-USB or system/boot disk.
+pub fn flash_image_to_usb<F>(
+    image_path: &Path,
+    device_path: &str,
+    mut on_progress: F,
+) -> Result<FlashSummary>
+where
+    F: FnMut(u64, u64),
+{
+    let drives = list_target_drives()?;
+    let target = drives
+        .iter()
+        .find(|d| d.device_path.eq_ignore_ascii_case(device_path))
+        .with_context(|| format!("Target drive '{}' not found", device_path))?;
+
+    if !target.safe_to_flash || !target.is_removable_usb || target.is_system_disk {
+        bail!(
+            "SAFETY REFUSAL: '{}' ({}, bus={}) is not a safe removable USB target",
+            target.device_path,
+            target.model,
+            target.bus_type
+        );
+    }
+
+    let img_meta = std::fs::metadata(image_path)?;
+    let img_size = img_meta.len();
+    if img_size > target.size_bytes {
+        bail!(
+            "Image ({} bytes) exceeds target USB capacity ({} bytes)",
+            img_size,
+            target.size_bytes
+        );
+    }
+
+    flash_platform_raw(image_path, device_path, img_size, &mut on_progress)
+}
+
+#[cfg(target_os = "windows")]
+fn flash_platform_raw<F>(
+    image_path: &Path,
+    device_path: &str,
+    img_size: u64,
+    on_progress: &mut F,
+) -> Result<FlashSummary>
+where
+    F: FnMut(u64, u64),
+{
+    use std::io::Read;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            lpFileName: *const u16,
+            dwDesiredAccess: u32,
+            dwShareMode: u32,
+            lpSecurityAttributes: *mut core::ffi::c_void,
+            dwCreationDisposition: u32,
+            dwFlagsAndAttributes: u32,
+            hTemplateFile: *mut core::ffi::c_void,
+        ) -> *mut core::ffi::c_void;
+        fn DeviceIoControl(
+            hDevice: *mut core::ffi::c_void,
+            dwIoControlCode: u32,
+            lpInBuffer: *mut core::ffi::c_void,
+            nInBufferSize: u32,
+            lpOutBuffer: *mut core::ffi::c_void,
+            nOutBufferSize: u32,
+            lpBytesReturned: *mut u32,
+            lpOverlapped: *mut core::ffi::c_void,
+        ) -> i32;
+        fn CloseHandle(hObject: *mut core::ffi::c_void) -> i32;
+    }
+
+    use std::os::windows::io::FromRawHandle;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_WRITE_THROUGH: u32 = 0x8000_0000;
+    const INVALID_HANDLE: isize = -1;
+    const FSCTL_LOCK_VOLUME: u32 = 0x0009_0018;
+    const FSCTL_DISMOUNT_VOLUME: u32 = 0x0009_0020;
+    const IOCTL_DISK_DELETE_DRIVE_LAYOUT: u32 = 0x0007_C100;
+    const IOCTL_DISK_UPDATE_PROPERTIES: u32 = 0x0007_0140;
+
+    let wide: Vec<u16> = std::ffi::OsStr::new(device_path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            core::ptr::null_mut(),
+            OPEN_EXISTING,
+            FILE_FLAG_WRITE_THROUGH,
+            core::ptr::null_mut(),
+        )
+    };
+    if handle as isize == INVALID_HANDLE {
+        bail!(
+            "Failed to open '{}' for raw write (run as Administrator): {}",
+            device_path,
+            std::io::Error::last_os_error()
+        );
+    }
+
+    let mut bytes_ret = 0u32;
+    unsafe {
+        DeviceIoControl(handle, FSCTL_LOCK_VOLUME, core::ptr::null_mut(), 0, core::ptr::null_mut(), 0, &mut bytes_ret, core::ptr::null_mut());
+        DeviceIoControl(handle, FSCTL_DISMOUNT_VOLUME, core::ptr::null_mut(), 0, core::ptr::null_mut(), 0, &mut bytes_ret, core::ptr::null_mut());
+        DeviceIoControl(handle, IOCTL_DISK_DELETE_DRIVE_LAYOUT, core::ptr::null_mut(), 0, core::ptr::null_mut(), 0, &mut bytes_ret, core::ptr::null_mut());
+    }
+
+    let mut disk_file = unsafe { File::from_raw_handle(handle) };
+    let mut src = File::open(image_path)?;
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut written = 0u64;
+
+    loop {
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        // Pad final partial sector to 512-byte boundary for raw block device writes
+        let write_len = ((n + 511) / 512) * 512;
+        if write_len > n {
+            buf[n..write_len].fill(0);
+        }
+        disk_file.write_all(&buf[..write_len])?;
+        written += n as u64;
+        on_progress(written, img_size);
+    }
+    disk_file.flush()?;
+
+    // Read-back verify first 1 MB (MBR + GPT + FAT32 boot sector)
+    disk_file.seek(SeekFrom::Start(0))?;
+    src.seek(SeekFrom::Start(0))?;
+    let chk_len = (img_size as usize).min(1024 * 1024);
+    let mut expected = vec![0u8; chk_len];
+    let mut actual = vec![0u8; chk_len];
+    src.read_exact(&mut expected)?;
+    disk_file.read_exact(&mut actual)?;
+    let verified_ok = expected == actual;
+
+    let raw_h = std::os::windows::io::IntoRawHandle::into_raw_handle(disk_file);
+    unsafe {
+        DeviceIoControl(raw_h, IOCTL_DISK_UPDATE_PROPERTIES, core::ptr::null_mut(), 0, core::ptr::null_mut(), 0, &mut bytes_ret, core::ptr::null_mut());
+        CloseHandle(raw_h);
+    }
+
+    if !verified_ok {
+        bail!("Read-back verification mismatch after flashing {}", device_path);
+    }
+
+    Ok(FlashSummary {
+        device_path: device_path.to_string(),
+        bytes_written: written,
+        verified_ok,
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn flash_platform_raw<F>(
+    image_path: &Path,
+    device_path: &str,
+    img_size: u64,
+    on_progress: &mut F,
+) -> Result<FlashSummary>
+where
+    F: FnMut(u64, u64),
+{
+    use std::io::Read;
+    let mut disk_file = OpenOptions::new().read(true).write(true).open(device_path)?;
+    let mut src = File::open(image_path)?;
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut written = 0u64;
+    loop {
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        disk_file.write_all(&buf[..n])?;
+        written += n as u64;
+        on_progress(written, img_size);
+    }
+    disk_file.sync_all()?;
+
+    disk_file.seek(SeekFrom::Start(0))?;
+    src.seek(SeekFrom::Start(0))?;
+    let chk_len = (img_size as usize).min(1024 * 1024);
+    let mut expected = vec![0u8; chk_len];
+    let mut actual = vec![0u8; chk_len];
+    src.read_exact(&mut expected)?;
+    disk_file.read_exact(&mut actual)?;
+
+    Ok(FlashSummary {
+        device_path: device_path.to_string(),
+        bytes_written: written,
+        verified_ok: expected == actual,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

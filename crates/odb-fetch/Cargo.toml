@@ -10,3 +10,4 @@ serde_json.workspace = true
 anyhow.workspace = true
 sha2 = "0.10"
 ureq = "2.10"
+flate2 = "1.0"

@@ -9,6 +9,10 @@ on:
 jobs:
   rust-workspace:
     runs-on: linux
+    env:
+      CARGO_TARGET_DIR: /home/runner/cache/opendarwin-boot-target
+      CARGO_BUILD_JOBS: "3"
+      CARGO_TERM_COLOR: never
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -18,3 +22,17 @@ jobs:
 
       - name: Validate tracker database & PROGRESS.md sync
         run: python3 scripts/track.py status
+
+  studio-ui:
+    runs-on: linux
+    defaults:
+      run:
+        working-directory: apps/odb-studio
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Studio React/TS UI
+        run: |
+          npm ci
+          npm run build

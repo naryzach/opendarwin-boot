@@ -36,7 +36,7 @@ enum Commands {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// Synthesize a complete OpenCore EFI folder (ACPI SSDTs + config.plist) for the host or profile
+    /// Synthesize a complete OpenCore EFI folder (ACPI SSDTs, config.plist, OpenCore binaries & ocvalidate gate)
     Synth {
         #[arg(short, long)]
         profile: Option<PathBuf>,
@@ -46,6 +46,8 @@ enum Commands {
         macos: String,
         #[arg(short, long, default_value = "build/efi_out")]
         output_dir: PathBuf,
+        #[arg(long, help = "Optional OpenCore cache directory (e.g. build/cache) to download OpenCore 1.0.8 & run ocvalidate")]
+        cache_dir: Option<PathBuf>,
     },
     /// List supported zero-Mac Apple Recovery Board-ID / MLB targets
     RecoveryCatalog,
@@ -55,6 +57,10 @@ enum Commands {
         macos: String,
         #[arg(short, long, default_value = "build/recovery")]
         output_dir: PathBuf,
+    },
+    /// Inspect an Apple XAR (.pkg) installer archive
+    InspectPkg {
+        path: PathBuf,
     },
     /// List physical disk drives and mark removable USB flash targets safely
     ListDrives,
@@ -71,9 +77,23 @@ enum Commands {
         #[arg(long, default_value_t = 800)]
         recovery_mb: u64,
     },
+    /// Flash a raw boot image onto a verified removable USB physical drive
+    FlashUsb {
+        #[arg(short, long)]
+        image: PathBuf,
+        #[arg(short, long)]
+        device: String,
+    },
     /// Inspect a Mach-O binary or Apple KernelCollection (.kc MH_FILESET)
     InspectMacho {
         path: PathBuf,
+    },
+    /// Ad-hoc SHA-256 sign or re-sign a thin 64-bit Mach-O binary offline
+    SignMacho {
+        input: PathBuf,
+        output: PathBuf,
+        #[arg(short, long, default_value = "org.opendarwinboot.signed")]
+        identifier: String,
     },
 }
 
@@ -119,6 +139,7 @@ fn main() -> Result<()> {
             catalog,
             macos,
             output_dir,
+            cache_dir,
         } => {
             let prof = if let Some(p) = profile {
                 serde_json::from_str(&std::fs::read_to_string(p)?)?
@@ -131,7 +152,12 @@ fn main() -> Result<()> {
                 .as_ref()
                 .and_then(|s| s.dsdt_detected_lpc_scope.as_deref());
             let plan = odb_solver::solve_build_plan(&prof, Some(&catalog), &macos)?;
-            let summary = odb_synth::synthesize_efi_bundle(&plan, lpc_scope, &output_dir)?;
+            let summary = odb_synth::synthesize_efi_bundle(
+                &plan,
+                lpc_scope,
+                &output_dir,
+                cache_dir.as_deref(),
+            )?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
         Commands::RecoveryCatalog => {
@@ -140,6 +166,10 @@ fn main() -> Result<()> {
         Commands::FetchRecovery { macos, output_dir } => {
             let summary = odb_fetch::fetch_and_verify_recovery(&macos, &output_dir)?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        Commands::InspectPkg { path } => {
+            let res = odb_fetch::inspect_xar_pkg(&path)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
         }
         Commands::ListDrives => {
             let drives = odb_flash::list_target_drives()?;
@@ -161,9 +191,26 @@ fn main() -> Result<()> {
             )?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
+        Commands::FlashUsb { image, device } => {
+            let summary = odb_flash::flash_image_to_usb(&image, &device, |done, total| {
+                let pct = if total > 0 { (done * 100) / total } else { 100 };
+                eprintln!("[*] Flashing {}: {}% ({}/{})", device, pct, done, total);
+            })?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
         Commands::InspectMacho { path } => {
             let res = odb_kc::inspect_macho_file(&path)?;
             println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::SignMacho {
+            input,
+            output,
+            identifier,
+        } => {
+            let raw = std::fs::read(&input)?;
+            let (signed, summary) = odb_kc::sign_macho_adhoc_bytes(&raw, &identifier)?;
+            std::fs::write(&output, &signed)?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
         }
     }
     Ok(())

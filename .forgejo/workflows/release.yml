@@ -1,0 +1,179 @@
+name: Release OpenDarwinBoot (Windows, Linux & macOS)
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: Build & Publish (Linux x86_64 Runner)
+    runs-on: linux
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: /home/runner/cache/opendarwin-boot-target
+      CARGO_BUILD_JOBS: "3"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify version metadata
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          TAG="${{ github.ref_name }}"
+          if [ "$TAG" = "main" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="v$VERSION"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Build Studio UI
+        working-directory: apps/odb-studio
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build CLI & Desktop App (.deb + portable)
+        run: |
+          cargo build --release -p odb-cli
+          cd apps/odb-studio
+          CARGO_TARGET_DIR=/home/runner/cache/opendarwin-boot-studio-target npx tauri build --bundles deb
+
+      - name: Publish Linux Release Assets
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN || github.token }}
+          FORGEJO_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+        run: |
+          mkdir -p out
+          cp /home/runner/cache/opendarwin-boot-studio-target/release/bundle/deb/*.deb out/
+          tar -czf "out/OpenDarwinBoot_${VERSION}_linux_x86_64_portable.tar.gz" \
+            -C "$CARGO_TARGET_DIR/release" odb-cli \
+            -C /home/runner/cache/opendarwin-boot-studio-target/release odb-studio \
+            -C "$PWD" README.md docs/MASTER_PLAN.md
+          (cd out && sha256sum * > SHA256SUMS-Linux.txt)
+          { echo "OpenDarwinBoot $VERSION"; echo; git log -n 20 --pretty='- %s'; } > out/notes.md
+          bash .forgejo/publish-release.sh "$TAG" "OpenDarwinBoot $VERSION" out/notes.md out/*.deb out/*.tar.gz out/SHA256SUMS-Linux.txt
+
+  macos:
+    name: Build & Publish (macOS M4 Runner)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify version metadata
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          TAG="${{ github.ref_name }}"
+          if [ "$TAG" = "main" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="v$VERSION"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Build Studio UI
+        working-directory: apps/odb-studio
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build CLI & macOS App Bundle (.dmg)
+        run: |
+          cargo build --release -p odb-cli
+          cd apps/odb-studio
+          npx tauri build --bundles app
+
+      - name: Package & Sign macOS DMG
+        run: |
+          APP_PATH="apps/odb-studio/src-tauri/target/release/bundle/macos/OpenDarwinBoot.app"
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign -v "$APP_PATH"
+          mkdir -p out dmg_staging
+          cp -R "$APP_PATH" dmg_staging/
+          ln -s /Applications dmg_staging/Applications
+          hdiutil create -volname "OpenDarwinBoot" -srcfolder dmg_staging -ov -format UDZO "out/OpenDarwinBoot_${VERSION}_macos_arm64.dmg"
+          rm -rf dmg_staging
+          tar -czf "out/OpenDarwinBoot_${VERSION}_macos_arm64.app.tar.gz" -C apps/odb-studio/src-tauri/target/release/bundle/macos OpenDarwinBoot.app
+          tar -czf "out/OpenDarwinBoot_${VERSION}_macos_arm64_cli.tar.gz" -C target/release odb-cli -C "$PWD" README.md
+
+      - name: Publish macOS Release Assets
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN || github.token }}
+          FORGEJO_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+        run: |
+          { echo "OpenDarwinBoot $VERSION"; echo; git log -n 20 --pretty='- %s'; } > out/notes.md
+          bash .forgejo/publish-release.sh "$TAG" "OpenDarwinBoot $VERSION" out/notes.md \
+            "out/OpenDarwinBoot_${VERSION}_macos_arm64.dmg" \
+            "out/OpenDarwinBoot_${VERSION}_macos_arm64.app.tar.gz" \
+            "out/OpenDarwinBoot_${VERSION}_macos_arm64_cli.tar.gz"
+
+  windows:
+    name: Build & Publish (Windows x86_64 via cargo-xwin on M4 Mac)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+      LC_ALL: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify version metadata
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          TAG="${{ github.ref_name }}"
+          if [ "$TAG" = "main" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="v$VERSION"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Build Studio UI
+        working-directory: apps/odb-studio
+        run: |
+          npm ci
+          npm run build
+
+      - name: Cross-Compile CLI & Windows NSIS Installer
+        run: |
+          export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
+          cargo xwin build --release -p odb-cli --target x86_64-pc-windows-msvc
+          cd apps/odb-studio
+          npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis
+
+      - name: Package Windows Release & Checksum
+        run: |
+          export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
+          R_CLI="target/x86_64-pc-windows-msvc/release"
+          R_APP="apps/odb-studio/src-tauri/target/x86_64-pc-windows-msvc/release"
+          llvm-readobj --coff-resources "$R_APP/odb-studio.exe" | grep -q "Type: GROUP_ICON"
+          mkdir -p out dist_win
+          cp "$R_APP/bundle/nsis/"*-setup.exe "out/OpenDarwinBoot_${VERSION}_x64-setup.exe"
+          STAGE="dist_win/OpenDarwinBoot_${VERSION}_windows_x86_64_portable"
+          mkdir -p "$STAGE"
+          cp "$R_APP/odb-studio.exe" "$R_CLI/odb-cli.exe" "$STAGE/"
+          cp -R apps/odb-studio/dist "$STAGE/ui"
+          cp README.md docs/MASTER_PLAN.md "$STAGE/"
+          (cd "$STAGE" && zip -qr "$OLDPWD/out/OpenDarwinBoot_${VERSION}_windows_x86_64_portable.zip" .)
+          (cd out && shasum -a 256 "OpenDarwinBoot_${VERSION}_x64-setup.exe" "OpenDarwinBoot_${VERSION}_windows_x86_64_portable.zip" > SHA256SUMS-Windows.txt)
+
+      - name: Publish Windows Release Assets
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN || github.token }}
+          FORGEJO_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+        run: |
+          { echo "OpenDarwinBoot $VERSION"; echo; git log -n 20 --pretty='- %s'; } > out/notes.md
+          bash .forgejo/publish-release.sh "$TAG" "OpenDarwinBoot $VERSION" out/notes.md \
+            "out/OpenDarwinBoot_${VERSION}_x64-setup.exe" \
+            "out/OpenDarwinBoot_${VERSION}_windows_x86_64_portable.zip" \
+            out/SHA256SUMS-Windows.txt
