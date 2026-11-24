@@ -2,9 +2,9 @@ pub mod apfs;
 pub mod efi_manager;
 pub use apfs::{ApfsContainerListing, ApfsDirEntry, ApfsFilePreview, ApfsVolumeSummary};
 pub use efi_manager::{
-    browse_drive_filesystem, inspect_esp_filesystem, read_drive_file_preview,
-    update_esp_boot_config, BootConfigEditResult, BootConfigPatch, DriveBrowseResult,
-    EspBootConfigSummary,
+    browse_drive_filesystem, browse_drive_filesystem_opt, export_drive_file,
+    inspect_esp_filesystem, read_drive_file_preview, update_esp_boot_config,
+    BootConfigEditResult, BootConfigPatch, DriveBrowseResult, EspBootConfigSummary,
 };
 
 use anyhow::{bail, Context, Result};

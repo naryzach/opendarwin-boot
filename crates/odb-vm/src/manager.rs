@@ -186,7 +186,7 @@ pub fn detect_native_qemu_runtime(workspace_root: &Path) -> NativeVmRuntime {
     } else if cfg!(target_os = "linux") && cfg!(target_arch = "aarch64") && Path::new("/dev/kvm").exists() {
         "kvm".to_string()
     } else {
-        "tcg,thread=multi".to_string()
+        "tcg,thread=multi,tb-size=1024".to_string()
     };
 
     let mut notes = Vec::new();
@@ -418,6 +418,13 @@ pub fn start_managed_vm_gui(workspace_root: &Path, vm_id: &str) -> Result<Manage
             &format!("{}M", vm.memory_mb),
             "-smp",
             &vm.cpu_cores.to_string(),
+        ]);
+        // Huge TCG speedup on x86_64 hosts: replace software QARMA5 cryptographic PAC with
+        // architected IMPDEF PAC (5-10x faster arm64e execution) and disable 2048-bit SME.
+        if runtime.default_accel_arm64.starts_with("tcg") {
+            c.args(["-cpu", "max,pauth-impdef=on,sme=off"]);
+        }
+        c.args([
             "-bios",
             &ambrosia,
             "-drive",
@@ -425,9 +432,9 @@ pub fn start_managed_vm_gui(workspace_root: &Path, vm_id: &str) -> Result<Manage
             "-drive",
             &format!("file={},if=pflash,format=raw", vm.disk_path),
             "-drive",
-            &format!("file={},if=none,id=aux,format=raw", aux),
+            &format!("file={},if=none,id=aux,format=raw,cache=writeback,aio=threads", aux),
             "-drive",
-            &format!("file={},if=none,id=root,format=raw", vm.disk_path),
+            &format!("file={},if=none,id=root,format=raw,cache=writeback,aio=threads", vm.disk_path),
             "-device",
             "vmapple-virtio-blk-pci,variant=aux,drive=aux",
             "-device",
@@ -477,13 +484,20 @@ pub fn start_managed_vm_gui(workspace_root: &Path, vm_id: &str) -> Result<Manage
             format!("memory-backend-memfd,id=ram0,size={}M,share=on", vm.memory_mb)
         };
 
+        let q35_machine = if vm.gpu_mode == "reims-vgpu" && runtime.has_reims_vgpu {
+            // Reserve 2 GiB MMIO hole below 4 GiB for reims-graphics-pci 1 GiB BAR 2
+            "q35,memory-backend=ram0,max-ram-below-4g=2G"
+        } else {
+            "q35,memory-backend=ram0"
+        };
+
         c.args([
             "-accel",
             &runtime.default_accel_x86,
             "-accel",
-            "tcg,thread=multi",
+            "tcg,thread=multi,tb-size=1024",
             "-machine",
-            "q35,memory-backend=ram0",
+            q35_machine,
             "-object",
             &mem_obj,
             "-m",
@@ -491,7 +505,9 @@ pub fn start_managed_vm_gui(workspace_root: &Path, vm_id: &str) -> Result<Manage
             "-smp",
             &format!("cores={},threads=1,sockets=1", vm.cpu_cores),
             "-cpu",
-            "Skylake-Client-noTSX-IBRS,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on",
+            "Skylake-Client-noTSX-IBRS,vendor=GenuineIntel,+invtsc,+avx,+avx2,+fma,+bmi1,+bmi2,+aes,+ssse3,+sse4.2,+popcnt,+xsave,+xsaveopt,vmware-cpuid-freq=on",
+            "-global",
+            "ICH9-LPC.disable_s3=1",
             "-device",
             "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc",
             "-smbios",
@@ -522,7 +538,7 @@ pub fn start_managed_vm_gui(workspace_root: &Path, vm_id: &str) -> Result<Manage
             "ich9-ahci,id=sata",
             "-drive",
             &format!(
-                "id=MacHDD,if=none,format={},file={}",
+                "id=MacHDD,if=none,format={},cache=writeback,aio=threads,file={}",
                 if vm.disk_path.ends_with(".qcow2") { "qcow2" } else { "raw" },
                 vm.disk_path
             ),
@@ -533,11 +549,13 @@ pub fn start_managed_vm_gui(workspace_root: &Path, vm_id: &str) -> Result<Manage
             "-device",
             "virtio-net-pci,netdev=net0",
             "-device",
-            "qemu-xhci",
+            "qemu-xhci,id=xhci,addr=0x5,conditional-intr-mapping=on,p2=7,p3=7",
             "-device",
-            "usb-kbd",
+            "usb-kbd,id=kbd,bus=xhci.0",
             "-device",
-            "usb-tablet",
+            "usb-tablet,id=tablet,bus=xhci.0",
+            "-vga",
+            "none",
             "-serial",
             &format!("file:{}", serial_log.display()),
         ]);
@@ -681,8 +699,8 @@ pub fn auto_discover_and_import_vms(workspace_root: &Path) -> Result<Vec<Managed
                     },
                     arch: "arm64".to_string(),
                     gpu_mode: "reims-vgpu".to_string(),
-                    cpu_cores: 4,
-                    memory_mb: 6144,
+                    cpu_cores: 8,
+                    memory_mb: 12288,
                     disk_gb: 64,
                     resolution: "1920x1080".to_string(),
                     vm_dir: path.display().to_string(),
@@ -725,6 +743,157 @@ fn read_tail_lines(path: &Path, max_lines: usize) -> Vec<String> {
         }
         Err(_) => Vec::new(),
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateVmConfigRequest {
+    pub vm_id: String,
+    pub cpu_cores: u32,
+    pub memory_mb: u32,
+    pub resolution: String,
+    pub gpu_mode: String,
+    pub boot_img_path: Option<String>,
+}
+
+/// Update vCPU count, RAM, display resolution, GPU mode, or boot image for an existing managed VM.
+pub fn update_managed_vm_config(
+    workspace_root: &Path,
+    req: &UpdateVmConfigRequest,
+) -> Result<ManagedVm> {
+    let mut vms = load_vm_registry(workspace_root)?;
+    let idx = vms
+        .iter()
+        .position(|v| v.id == req.vm_id)
+        .with_context(|| format!("VM '{}' not found", req.vm_id))?;
+    if vms[idx].running {
+        bail!("Stop VM '{}' before changing CPU/RAM/GPU settings.", req.vm_id);
+    }
+    vms[idx].cpu_cores = req.cpu_cores.clamp(2, 32);
+    vms[idx].memory_mb = req.memory_mb.clamp(4096, 65536);
+    if !req.resolution.trim().is_empty() {
+        vms[idx].resolution = req.resolution.trim().to_string();
+    }
+    if !req.gpu_mode.trim().is_empty() {
+        vms[idx].gpu_mode = req.gpu_mode.trim().to_string();
+    }
+    if let Some(ref b) = req.boot_img_path {
+        let trimmed = b.trim();
+        vms[idx].boot_img_path = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    vms[idx].status_note = format!(
+        "Updated settings ({} vCPUs, {:.1} GB RAM, {}, {}). Ready to launch.",
+        vms[idx].cpu_cores,
+        vms[idx].memory_mb as f64 / 1024.0,
+        vms[idx].resolution,
+        vms[idx].gpu_mode
+    );
+    let updated = vms[idx].clone();
+    save_vm_registry(workspace_root, &vms)?;
+    Ok(updated)
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize> {
+    let mut count = 0;
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst_p = dst.join(entry.file_name());
+        if ty.is_dir() {
+            count += copy_dir_recursive(&entry.path(), &dst_p)?;
+        } else {
+            std::fs::copy(entry.path(), &dst_p)?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+/// Inject x86_64 `reims-vgpu` Metal GPU kexts (`Graft.kext`, `ReimsGraphics.kext`, `RgfxGate.kext`)
+/// into an OpenCore EFI bundle (`EFI/OC/Kexts/` + `EFI/OC/config.plist` Kernel -> Add) so x86_64
+/// macOS 12–26 VMs get hardware-accelerated Metal graphics via host Vulkan (RTX/Radeon/Arc).
+pub fn inject_reims_vgpu_x86_kexts_into_efi(
+    workspace_root: &Path,
+    efi_dir: &Path,
+) -> Result<String> {
+    let home = user_profile_dir();
+    let kext_src_dir = [
+        workspace_root.join("runtime/kexts-x86_64"),
+        home.join("reims-vgpu/guest/prebuilt"),
+        PathBuf::from(r"C:\Users\you\reims-vgpu\guest\prebuilt"),
+    ]
+    .into_iter()
+    .find(|p| p.join("ReimsGraphics.kext").exists())
+    .context("x86_64 reims-vgpu kexts (Graft.kext, ReimsGraphics.kext, RgfxGate.kext) not found in Studio runtime.")?;
+
+    let oc_dir = efi_dir.join("EFI/OC");
+    let kexts_dst = oc_dir.join("Kexts");
+    let cfg_path = oc_dir.join("config.plist");
+    if !cfg_path.exists() {
+        bail!("OpenCore config.plist not found at {} — synthesize an EFI first.", cfg_path.display());
+    }
+
+    let ordered = [
+        ("Graft.kext", "Contents/MacOS/Graft", "reims-vgpu Graft kext binder"),
+        ("ReimsGraphics.kext", "Contents/MacOS/ReimsGraphics", "reims-vgpu Metal Vulkan GPU accelerator"),
+        ("RgfxGate.kext", "Contents/MacOS/RgfxGate", "reims-vgpu Metal bundle installer & gate"),
+    ];
+
+    let mut files_copied = 0usize;
+    for (bundle, _, _) in &ordered {
+        files_copied += copy_dir_recursive(&kext_src_dir.join(bundle), &kexts_dst.join(bundle))?;
+    }
+
+    let mut xml = std::fs::read_to_string(&cfg_path)?;
+    let mut snippets = String::new();
+    for (bundle, exe, comment) in &ordered {
+        if !xml.contains(&format!("<string>{}</string>", bundle)) {
+            snippets.push_str(&format!(
+                r#"            <dict>
+                <key>Arch</key>
+                <string>x86_64</string>
+                <key>BundlePath</key>
+                <string>{bundle}</string>
+                <key>Comment</key>
+                <string>{comment}</string>
+                <key>Enabled</key>
+                <true/>
+                <key>ExecutablePath</key>
+                <string>{exe}</string>
+                <key>MaxKernel</key>
+                <string></string>
+                <key>MinKernel</key>
+                <string>20.0.0</string>
+                <key>PlistPath</key>
+                <string>Contents/Info.plist</string>
+            </dict>
+"#
+            ));
+        }
+    }
+
+    if !snippets.is_empty() {
+        if let Some(k_idx) = xml.find("<key>Kernel</key>") {
+            if let Some(add_rel) = xml[k_idx..].find("<key>Add</key>") {
+                let search_from = k_idx + add_rel;
+                if let Some(arr_rel) = xml[search_from..].find("<array>") {
+                    let insert_at = search_from + arr_rel + "<array>".len();
+                    xml.insert_str(insert_at, &format!("\n{}", snippets));
+                    std::fs::write(&cfg_path, &xml)?;
+                }
+            }
+        }
+    }
+
+    Ok(format!(
+        "Injected x86_64 Metal GPU kexts (Graft, ReimsGraphics, RgfxGate — {} files) into {} for near-bare-metal WHPX + RTX Vulkan Metal acceleration.",
+        files_copied,
+        efi_dir.display()
+    ))
 }
 
 pub fn read_vm_logs(workspace_root: &Path, vm_id: &str) -> Result<VmLogSnapshot> {

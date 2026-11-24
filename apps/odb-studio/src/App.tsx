@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 
 type Tab = "scan" | "efi" | "flash" | "lab" | "vm";
 type DriveSubTab = "browser" | "bootconfig" | "overview";
+type SortField = "name" | "kind" | "size";
 
 interface WorkspaceInfo {
   workspace_dir: string;
@@ -88,6 +89,7 @@ interface MacDriveInspectSummary {
 
 interface ApfsVolumeSummary {
   index: number;
+  fs_oid: number;
   name: string;
   role: string;
   uuid: string;
@@ -95,14 +97,17 @@ interface ApfsVolumeSummary {
   root_tree_oid: number;
   omap_oid: number;
   fext_tree_oid: number;
-  macos_version?: string | null;
-  macos_build?: string | null;
+  encrypted: boolean;
+  detected_macos_version?: string | null;
+  detected_macos_build?: string | null;
 }
 
 interface ApfsContainerListing {
   block_size: number;
   block_count: number;
-  xid: number;
+  total_bytes: number;
+  container_uuid: string;
+  latest_xid: number;
   volumes: ApfsVolumeSummary[];
 }
 
@@ -128,6 +133,8 @@ interface ApfsFilePreview {
   inode: number;
   size_bytes: number;
   text_preview: string;
+  hex_preview: string;
+  is_binary: boolean;
   truncated: boolean;
 }
 
@@ -198,6 +205,16 @@ interface MacOS27ExtractSummary {
   x86_porting_summary: string[];
 }
 
+interface AmbrosiaUnpackSummary {
+  file_path: string;
+  size_bytes: number;
+  detected_version?: string | null;
+  entry_instructions: string[];
+  subsystems_detected: string[];
+  vtable_and_auxkc_hooks: string[];
+  x86_migration_notes: string[];
+}
+
 interface PendingConfirm {
   severity: "danger" | "warn";
   title: string;
@@ -209,13 +226,39 @@ interface PendingConfirm {
 }
 
 const MACOS_RELEASES = [
-  { value: "monterey-12.7", label: "macOS Monterey (12.7 — x86_64)" },
-  { value: "ventura-13.6", label: "macOS Ventura (13.6 — x86_64)" },
-  { value: "sonoma-14", label: "macOS Sonoma (14 — x86_64 / arm64)" },
-  { value: "sequoia-15", label: "macOS Sequoia (15 — x86_64 / arm64)" },
-  { value: "tahoe-26", label: "macOS Tahoe (26 — x86_64 / arm64)" },
-  { value: "goldengate-27", label: "macOS 27 Golden Gate (arm64 vmapple)" },
+  { value: "monterey-12.7", label: "macOS Monterey (12.7 — x86_64 WHPX/Bare-Metal)" },
+  { value: "ventura-13.6", label: "macOS Ventura (13.6 — x86_64 WHPX/Bare-Metal)" },
+  { value: "sonoma-14", label: "macOS Sonoma (14 — x86_64 WHPX / arm64)" },
+  { value: "sequoia-15", label: "macOS Sequoia (15 — x86_64 WHPX / arm64)" },
+  { value: "tahoe-26", label: "macOS Tahoe (26.6.2 — Fastest x86_64 WHPX + Metal)" },
+  { value: "goldengate-27", label: "macOS 27 Golden Gate (arm64 vmapple + Metal)" },
 ];
+
+const QUICK_JUMPS_APFS = [
+  { label: "/", path: "/" },
+  { label: "Applications", path: "/Applications" },
+  { label: "Users", path: "/Users" },
+  { label: "Library", path: "/Library" },
+  { label: "CoreServices", path: "/System/Library/CoreServices" },
+  { label: "Extensions", path: "/System/Library/Extensions" },
+];
+
+const QUICK_JUMPS_EFI = [
+  { label: "/", path: "/" },
+  { label: "EFI", path: "/EFI" },
+  { label: "EFI/OC", path: "/EFI/OC" },
+  { label: "Kexts", path: "/EFI/OC/Kexts" },
+  { label: "ACPI", path: "/EFI/OC/ACPI" },
+  { label: "Drivers", path: "/EFI/OC/Drivers" },
+];
+
+function fmtBytes(n: number | null | undefined): string {
+  if (n == null) return "—";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 ** 3) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / 1024 ** 3).toFixed(2)} GB`;
+}
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("scan");
@@ -223,16 +266,16 @@ export default function App() {
   const [statusLine, setStatusLine] = useState<string>("Ready. Click 'Scan This Machine' to begin.");
   const [cliExpanded, setCliExpanded] = useState(false);
   const [logEntries, setLogEntries] = useState<string[]>([
-    "[init] OpenDarwinBoot Studio v0.2.0 ready.",
+    "[init] OpenDarwinBoot Studio v0.2.1 ready.",
   ]);
 
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
-  const [targetMacOS, setTargetMacOS] = useState("sequoia-15");
+  const [targetMacOS, setTargetMacOS] = useState("tahoe-26");
   const [profile, setProfile] = useState<HardwareProfile | null>(null);
   const [plan, setPlan] = useState<BuildPlan | null>(null);
   const [bundleOpenCore, setBundleOpenCore] = useState(true);
 
-  // Tab 3: Full-Featured macOS Drive Manager state
+  // Tab 3: Full-Featured macOS Drive Manager & File Explorer state
   const [drives, setDrives] = useState<TargetDriveInfo[]>([]);
   const [selectedDrivePath, setSelectedDrivePath] = useState<string>("");
   const [driveSubTab, setDriveSubTab] = useState<DriveSubTab>("browser");
@@ -247,24 +290,35 @@ export default function App() {
   const [browseVolIdx, setBrowseVolIdx] = useState<number>(0);
   const [browsePath, setBrowsePath] = useState<string>("/");
   const [browseResult, setBrowseResult] = useState<DriveBrowseResult | null>(null);
+  const [browseError, setBrowseError] = useState<string | null>(null);
+  const [fsFilter, setFsFilter] = useState<string>("");
+  const [fsSort, setFsSort] = useState<SortField>("name");
   const [filePreview, setFilePreview] = useState<ApfsFilePreview | null>(null);
+  const [previewMode, setPreviewMode] = useState<"text" | "hex">("text");
   const [customImagePath, setCustomImagePath] = useState<string>("");
   const [flashPct, setFlashPct] = useState<number | null>(null);
 
-  // Tab 4: Kernel & Binary Lab state
+  // Tab 4: Kernel, Ambrosia & Binary Lab state
   const [machoPath, setMachoPath] = useState("");
   const [signIdent, setSignIdent] = useState("org.opendarwinboot.signed");
+  const [ambrosiaSummary, setAmbrosiaSummary] = useState<AmbrosiaUnpackSummary | null>(null);
 
   // Tab 5: Full-Featured Virtual Machines state
   const [nativeRuntime, setNativeRuntime] = useState<NativeVmRuntime | null>(null);
   const [managedVms, setManagedVms] = useState<ManagedVm[]>([]);
   const [vmLogs, setVmLogs] = useState<VmLogSnapshot | null>(null);
-  const [newVmName, setNewVmName] = useState("macOS Sequoia Workstation");
-  const [newVmOs, setNewVmOs] = useState("sequoia-15");
+  const [editingVmId, setEditingVmId] = useState<string | null>(null);
+  const [editVmCores, setEditVmCores] = useState(8);
+  const [editVmRamMb, setEditVmRamMb] = useState(12288);
+  const [editVmRes, setEditVmRes] = useState("1920x1080");
+  const [editVmGpu, setEditVmGpu] = useState("reims-vgpu");
+
+  const [newVmName, setNewVmName] = useState("macOS Tahoe x86_64 (WHPX + Metal)");
+  const [newVmOs, setNewVmOs] = useState("tahoe-26");
   const [newVmArch, setNewVmArch] = useState("auto");
   const [newVmGpu, setNewVmGpu] = useState("reims-vgpu");
-  const [newVmCores, setNewVmCores] = useState(4);
-  const [newVmRamMb, setNewVmRamMb] = useState(6144);
+  const [newVmCores, setNewVmCores] = useState(8);
+  const [newVmRamMb, setNewVmRamMb] = useState(12288);
   const [newVmDiskGb, setNewVmDiskGb] = useState(64);
   const [newVmRes, setNewVmRes] = useState("1920x1080");
   const [newVmBootImg, setNewVmBootImg] = useState("");
@@ -394,6 +448,21 @@ export default function App() {
     }
   }
 
+  async function runInjectVmGpuKexts() {
+    setBusy(true);
+    try {
+      const msg = await invoke<string>("cmd_inject_vm_gpu_kexts", { efiDir: null });
+      appendLog(msg);
+      setStatusLine(msg);
+    } catch (e) {
+      const err = `GPU kext injection error: ${String(e)}`;
+      setStatusLine(err);
+      appendLog(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function promptFetchRecovery() {
     const slug = targetMacOS.split("-")[0];
     requestConfirm({
@@ -453,6 +522,8 @@ export default function App() {
     setSelectedDrivePath(drive.device_path);
     setFilePreview(null);
     setBrowseResult(null);
+    setBrowseError(null);
+    setFsFilter("");
     setBusy(true);
     try {
       const [insp, esp] = await Promise.all([
@@ -477,22 +548,33 @@ export default function App() {
       const firstEfi = drive.partitions.find((p) => p.is_efi);
       const defaultPart = firstMac?.partition_number ?? firstEfi?.partition_number ?? 1;
       setBrowsePartNum(defaultPart);
-      setBrowseVolIdx(0);
       setBrowsePath("/");
-      // Attempt live filesystem browse immediately
       try {
+        // Pass volumeIndex: null so backend auto-selects System / Data / Standard volume!
         const br = await invoke<DriveBrowseResult>("cmd_browse_drive", {
           devicePath: drive.device_path,
           partitionNumber: defaultPart,
-          volumeIndex: 0,
+          volumeIndex: null,
           path: "/",
         });
         setBrowseResult(br);
+        setBrowseError(null);
+        if (br.apfs_container?.volumes?.length) {
+          const matched = br.apfs_container.volumes.find((v) =>
+            br.filesystem_kind.includes(v.name)
+          );
+          setBrowseVolIdx(matched ? matched.index : 0);
+        } else {
+          setBrowseVolIdx(0);
+        }
       } catch (be) {
-        appendLog(`Filesystem browse note: ${String(be)}`);
+        const msg = String(be);
+        setBrowseError(msg);
+        appendLog(`Filesystem browse error: ${msg}`);
       }
     } catch (e) {
       const err = `Error: ${String(e)}`;
+      setBrowseError(err);
       setStatusLine(err);
       appendLog(err);
     } finally {
@@ -503,11 +585,12 @@ export default function App() {
   async function runBrowse(
     targetPath: string,
     partNum: number,
-    volIdx: number,
+    volIdx: number | null,
     dirPath: string
   ) {
     setBusy(true);
     setFilePreview(null);
+    setBrowseError(null);
     try {
       const br = await invoke<DriveBrowseResult>("cmd_browse_drive", {
         devicePath: targetPath,
@@ -516,14 +599,22 @@ export default function App() {
         path: dirPath,
       });
       setBrowsePartNum(partNum);
-      setBrowseVolIdx(volIdx);
+      if (volIdx !== null) {
+        setBrowseVolIdx(volIdx);
+      } else if (br.apfs_container?.volumes?.length) {
+        const matched = br.apfs_container.volumes.find((v) =>
+          br.filesystem_kind.includes(v.name)
+        );
+        setBrowseVolIdx(matched ? matched.index : 0);
+      }
       setBrowsePath(dirPath);
       setBrowseResult(br);
       setStatusLine(`Browsing ${targetPath} P${partNum} (${br.filesystem_kind}): ${dirPath}`);
     } catch (e) {
-      const err = `Browse error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
+      const err = String(e);
+      setBrowseError(err);
+      setStatusLine(`Browse error: ${err}`);
+      appendLog(`Browse error: ${err}`);
     } finally {
       setBusy(false);
     }
@@ -539,9 +630,30 @@ export default function App() {
         filePath: fullPath,
       });
       setFilePreview(fp);
-      setStatusLine(`Loaded ${fullPath} (${fp.size_bytes} bytes)`);
+      setPreviewMode(fp.is_binary ? "hex" : "text");
+      setStatusLine(`Loaded ${fullPath} (${fmtBytes(fp.size_bytes)})`);
     } catch (e) {
       const err = `Read file error: ${String(e)}`;
+      setStatusLine(err);
+      appendLog(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runExportFile(targetPath: string, partNum: number, volIdx: number, fullPath: string) {
+    setBusy(true);
+    try {
+      const msg = await invoke<string>("cmd_export_drive_file", {
+        devicePath: targetPath,
+        partitionNumber: partNum,
+        volumeIndex: volIdx,
+        filePath: fullPath,
+      });
+      setStatusLine(msg);
+      appendLog(msg);
+    } catch (e) {
+      const err = `Export error: ${String(e)}`;
       setStatusLine(err);
       appendLog(err);
     } finally {
@@ -708,8 +820,8 @@ export default function App() {
           macos_version: newVmOs,
           arch: newVmArch,
           gpu_mode: newVmGpu,
-          cpu_cores: Number(newVmCores) || 4,
-          memory_mb: Number(newVmRamMb) || 6144,
+          cpu_cores: Number(newVmCores) || 8,
+          memory_mb: Number(newVmRamMb) || 12288,
           disk_gb: Number(newVmDiskGb) || 64,
           resolution: newVmRes,
           boot_img_path: newVmBootImg.trim() || null,
@@ -723,6 +835,38 @@ export default function App() {
       await refreshVmDashboard();
     } catch (e) {
       const err = `Create VM error: ${String(e)}`;
+      setStatusLine(err);
+      appendLog(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function startEditingVm(vm: ManagedVm) {
+    setEditingVmId(vm.id);
+    setEditVmCores(vm.cpu_cores);
+    setEditVmRamMb(vm.memory_mb);
+    setEditVmRes(vm.resolution);
+    setEditVmGpu(vm.gpu_mode);
+  }
+
+  async function saveVmEdits(vmId: string) {
+    setBusy(true);
+    try {
+      await invoke<ManagedVm>("cmd_update_vm_config", {
+        req: {
+          vm_id: vmId,
+          cpu_cores: Number(editVmCores) || 8,
+          memory_mb: Number(editVmRamMb) || 12288,
+          resolution: editVmRes,
+          gpu_mode: editVmGpu,
+          boot_img_path: null,
+        },
+      });
+      setEditingVmId(null);
+      await refreshVmDashboard();
+    } catch (e) {
+      const err = `Update VM error: ${String(e)}`;
       setStatusLine(err);
       appendLog(err);
     } finally {
@@ -819,6 +963,21 @@ export default function App() {
     }
   }
 
+  async function runInspectAmbrosia() {
+    setBusy(true);
+    try {
+      const res = await invoke<AmbrosiaUnpackSummary>("cmd_inspect_ambrosia", { path: null });
+      setAmbrosiaSummary(res);
+      appendLog(JSON.stringify(res, null, 2));
+    } catch (e) {
+      const err = `Ambrosia unpack error: ${String(e)}`;
+      setStatusLine(err);
+      appendLog(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function promptSignMacho() {
     if (!machoPath.trim()) return;
     const outPath = `${machoPath.trim()}.signed`;
@@ -878,8 +1037,8 @@ export default function App() {
         vmName: newVmName.trim() || "opendarwin-macos",
         backend: exportBackend,
         targetMacos: newVmOs,
-        cpuCores: Number(newVmCores) || 4,
-        memoryMb: Number(newVmRamMb) || 8192,
+        cpuCores: Number(newVmCores) || 8,
+        memoryMb: Number(newVmRamMb) || 12288,
         diskGb: Number(newVmDiskGb) || 64,
         gpuBdf: null,
       });
@@ -895,6 +1054,18 @@ export default function App() {
 
   const selectedDrive = drives.find((d) => d.device_path === selectedDrivePath) || null;
   const activeBrowseTarget = browseResult?.device_path || selectedDrivePath;
+  const isBrowsingApfs = browseResult?.filesystem_kind?.startsWith("APFS") ?? false;
+
+  const filteredEntries = (browseResult?.entries ?? [])
+    .filter((e) => !fsFilter.trim() || e.name.toLowerCase().includes(fsFilter.trim().toLowerCase()))
+    .sort((a, b) => {
+      // Directories always first
+      if (a.kind === "dir" && b.kind !== "dir") return -1;
+      if (a.kind !== "dir" && b.kind === "dir") return 1;
+      if (fsSort === "size") return (b.size_bytes ?? 0) - (a.size_bytes ?? 0);
+      if (fsSort === "kind") return a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name);
+      return a.name.localeCompare(b.name);
+    });
 
   const confirmDisabled =
     confirmModal?.requireTypedPhrase !== undefined &&
@@ -929,7 +1100,7 @@ export default function App() {
           3. macOS Drive Manager
         </button>
         <button className={`nav-btn ${tab === "lab" ? "active" : ""}`} onClick={() => setTab("lab")}>
-          4. Kernel &amp; Binary Lab
+          4. Kernel &amp; Ambrosia Lab
         </button>
         <button className={`nav-btn ${tab === "vm" ? "active" : ""}`} onClick={() => setTab("vm")}>
           5. Virtual Machines
@@ -967,7 +1138,7 @@ export default function App() {
             {tab === "scan" && "Hardware Telemetry & Compatibility Solver"}
             {tab === "efi" && "OpenCore EFI, ACPI SSDT & Driver Synthesizer"}
             {tab === "flash" && "macOS Drive Manager — APFS Explorer, Boot Config & Imager"}
-            {tab === "lab" && "Mach-O & Kernel Collection (.kc) Inspector"}
+            {tab === "lab" && "Mach-O, KernelCollection (.kc) & Ambrosia Unpacker"}
             {tab === "vm" && "macOS Virtual Machines — Creator & Native Desktop GUI"}
           </h1>
           <div className="row">
@@ -1042,7 +1213,7 @@ export default function App() {
 
         {tab === "efi" && (
           <div className="card">
-            <h3>Synthesize OpenCore 1.0.8 EFI + ACPI Hotpatches + ocvalidate</h3>
+            <h3>Synthesize OpenCore 1.0.8 EFI + ACPI Hotpatches + Metal VM GPU Drivers</h3>
             <p style={{ fontSize: 13, color: "var(--muted)", marginTop: 0 }}>
               Output Folder: <code>{workspace?.efi_dir ?? "(loading workspace...)"}</code>
             </p>
@@ -1058,7 +1229,14 @@ export default function App() {
             </div>
             <div className="row">
               <button className="btn" onClick={runSynthesize} disabled={busy}>
-                {busy ? "Synthesizing..." : "Build & Validate EFI"}
+                {busy ? "Synthesizing..." : "1. Build & Validate OpenCore EFI"}
+              </button>
+              <button
+                className="btn secondary"
+                onClick={runInjectVmGpuKexts}
+                disabled={busy || !workspace?.has_efi}
+              >
+                2. Inject x86_64 Metal Vulkan VM GPU Kexts (Graft + ReimsGraphics)
               </button>
               <span style={{ color: "var(--muted)", fontSize: 13 }}>Target: {targetMacOS}</span>
             </div>
@@ -1070,10 +1248,10 @@ export default function App() {
             {workspace && !workspace.is_elevated && (
               <div className="status-banner" style={{ borderColor: "#7c5b19", background: "#231a08" }}>
                 <span>
-                  <strong>Standard User Mode:</strong> Reading raw APFS partitions or editing unmounted EFI System Partitions on physical disks requires Administrator permissions.
+                  <strong>Administrator Required for Physical Mac Drives:</strong> Windows blocks unprivileged raw reads on <code>\\.\PhysicalDriveN</code> APFS &amp; EFI partitions. Click to elevate with UAC.
                 </span>
                 <button className="btn warn sm" onClick={runRelaunchAdmin}>
-                  Relaunch as Administrator
+                  Relaunch as Administrator (UAC)
                 </button>
               </div>
             )}
@@ -1133,7 +1311,7 @@ export default function App() {
                         onClick={() => selectAndInspectDrive(d)}
                         disabled={busy}
                       >
-                        Open in Drive Manager
+                        Open in File Explorer &amp; Manager
                       </button>
 
                       {!d.is_system_disk && d.has_efi_partition && (
@@ -1165,7 +1343,7 @@ export default function App() {
               })}
             </div>
 
-            {/* Full-Featured Drive Workbench */}
+            {/* Full-Featured macOS Drive Workbench & File Explorer */}
             <div className="card">
               <div className="row" style={{ justifyContent: "space-between", marginBottom: 10 }}>
                 <h3 style={{ margin: 0 }}>
@@ -1179,7 +1357,7 @@ export default function App() {
                     className={`btn sm ${driveSubTab === "browser" ? "" : "secondary"}`}
                     onClick={() => setDriveSubTab("browser")}
                   >
-                    APFS &amp; EFI Filesystem Explorer
+                    APFS &amp; EFI File Explorer
                   </button>
                   <button
                     className={`btn sm ${driveSubTab === "bootconfig" ? "" : "secondary"}`}
@@ -1206,16 +1384,16 @@ export default function App() {
                           key={p.partition_number}
                           className={`btn sm ${browsePartNum === p.partition_number && activeBrowseTarget === selectedDrive.device_path ? "" : "secondary"}`}
                           onClick={() =>
-                            runBrowse(selectedDrive.device_path, p.partition_number, 0, "/")
+                            runBrowse(selectedDrive.device_path, p.partition_number, null, "/")
                           }
                           disabled={busy}
                         >
-                          Browse P{p.partition_number} ({p.is_macos ? "APFS" : "EFI FAT32"})
+                          P{p.partition_number}: {p.is_macos ? "APFS Container" : "EFI FAT32"}
                         </button>
                       ))}
                     <input
                       style={{ flex: 1, minWidth: 220 }}
-                      placeholder="Or browse a raw macOS .img file path (e.g. disk.img)..."
+                      placeholder="Or browse a raw macOS .img file (e.g. VM disk.img)..."
                       value={customImagePath}
                       onChange={(e) => setCustomImagePath(e.target.value)}
                     />
@@ -1223,7 +1401,7 @@ export default function App() {
                       className="btn secondary sm"
                       onClick={() =>
                         customImagePath.trim() &&
-                        runBrowse(customImagePath.trim(), 2, 0, "/")
+                        runBrowse(customImagePath.trim(), 2, null, "/")
                       }
                       disabled={busy || !customImagePath.trim()}
                     >
@@ -1231,30 +1409,96 @@ export default function App() {
                     </button>
                   </div>
 
-                  {browseResult?.apfs_container && (
-                    <div style={{ marginBottom: 10 }}>
-                      <span style={{ fontSize: 12, color: "var(--muted)", marginRight: 6 }}>
-                        APFS Volumes (XID {browseResult.apfs_container.xid}):
+                  {browseError && (
+                    <div
+                      className="status-banner"
+                      style={{ borderColor: "#8a2637", background: "#2a0e14", marginBottom: 10 }}
+                    >
+                      <span>
+                        <strong>Could not read partition:</strong> {browseError}
                       </span>
-                      {browseResult.apfs_container.volumes.map((v) => (
-                        <button
-                          key={v.index}
-                          className={`btn sm ${browseVolIdx === v.index ? "" : "secondary"}`}
-                          style={{ marginRight: 6, marginBottom: 4 }}
-                          onClick={() =>
-                            runBrowse(activeBrowseTarget, browsePartNum, v.index, "/")
-                          }
-                          disabled={busy}
-                        >
-                          {v.name} ({v.role})
-                          {v.macos_version ? ` — macOS ${v.macos_version} (${v.macos_build ?? ""})` : ""}
+                      {!workspace?.is_elevated && (
+                        <button className="btn warn sm" onClick={runRelaunchAdmin}>
+                          Relaunch as Admin
                         </button>
-                      ))}
+                      )}
+                    </div>
+                  )}
+
+                  {browseResult?.apfs_container && (
+                    <div style={{ marginBottom: 10, padding: "8px 10px", background: "#090d14", borderRadius: 8, border: "1px solid var(--border)" }}>
+                      <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 6 }}>
+                        APFS Container {browseResult.apfs_container.container_uuid} · XID{" "}
+                        {browseResult.apfs_container.latest_xid} ·{" "}
+                        {fmtBytes(browseResult.apfs_container.total_bytes)} ({browseResult.apfs_container.volumes.length} volume(s)):
+                      </div>
+                      <div className="row" style={{ gap: 6 }}>
+                        {browseResult.apfs_container.volumes.map((v) => (
+                          <button
+                            key={v.index}
+                            className={`btn sm ${browseVolIdx === v.index ? "" : "secondary"}`}
+                            onClick={() =>
+                              runBrowse(activeBrowseTarget, browsePartNum, v.index, "/")
+                            }
+                            disabled={busy}
+                          >
+                            {v.encrypted ? "🔒 " : ""}
+                            {v.name} ({v.role}, {fmtBytes(v.alloc_bytes)})
+                            {v.detected_macos_version
+                              ? ` · macOS ${v.detected_macos_version} (${v.detected_macos_build ?? ""})`
+                              : ""}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   )}
 
                   {browseResult ? (
                     <>
+                      {/* Toolbar: Quick-Jumps + Search + Sort + Refresh */}
+                      <div className="row" style={{ marginBottom: 8, justifyContent: "space-between" }}>
+                        <div className="row" style={{ gap: 4 }}>
+                          <span style={{ fontSize: 11.5, color: "var(--muted)" }}>Jump:</span>
+                          {(isBrowsingApfs ? QUICK_JUMPS_APFS : QUICK_JUMPS_EFI).map((q) => (
+                            <button
+                              key={q.path}
+                              className="crumb-btn"
+                              onClick={() =>
+                                runBrowse(activeBrowseTarget, browsePartNum, browseVolIdx, q.path)
+                              }
+                            >
+                              {q.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="row" style={{ gap: 6 }}>
+                          <input
+                            style={{ width: 170, padding: "4px 8px", fontSize: 12 }}
+                            placeholder="Filter files..."
+                            value={fsFilter}
+                            onChange={(e) => setFsFilter(e.target.value)}
+                          />
+                          <select
+                            style={{ padding: "4px 8px", fontSize: 12 }}
+                            value={fsSort}
+                            onChange={(e) => setFsSort(e.target.value as SortField)}
+                          >
+                            <option value="name">Sort: Name</option>
+                            <option value="size">Sort: Size</option>
+                            <option value="kind">Sort: Kind</option>
+                          </select>
+                          <button
+                            className="btn secondary sm"
+                            onClick={() =>
+                              runBrowse(activeBrowseTarget, browsePartNum, browseVolIdx, browsePath)
+                            }
+                          >
+                            ↻
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Breadcrumbs + Status Note */}
                       <div className="breadcrumb">
                         <span className="pill mac">{browseResult.filesystem_kind}</span>
                         {breadcrumbs.map((c, idx) => (
@@ -1270,10 +1514,26 @@ export default function App() {
                             </button>
                           </span>
                         ))}
+                        <span style={{ marginLeft: "auto", fontSize: 11.5, color: "var(--muted)" }}>
+                          {filteredEntries.length} of {browseResult.entries.length} item(s) · {browseResult.note}
+                        </span>
                       </div>
 
                       <div className="fs-browser">
-                        <div className="fs-list">
+                        <div className="fs-list" style={{ maxHeight: 360 }}>
+                          <div
+                            className="fs-row"
+                            style={{
+                              fontWeight: 700,
+                              fontSize: 11,
+                              color: "var(--muted)",
+                              borderBottom: "1px solid var(--border)",
+                              cursor: "default",
+                            }}
+                          >
+                            <span>Name</span>
+                            <span>Type / Size / Inode</span>
+                          </div>
                           {browsePath !== "/" && (
                             <div
                               className="fs-row"
@@ -1288,11 +1548,11 @@ export default function App() {
                                 );
                               }}
                             >
-                              <span>📁 .. (parent folder)</span>
+                              <span>📁 .. (parent directory)</span>
                               <span className="meta">dir</span>
                             </div>
                           )}
-                          {browseResult.entries.map((e) => {
+                          {filteredEntries.map((e) => {
                             const full =
                               browsePath === "/" ? `/${e.name}` : `${browsePath}/${e.name}`;
                             return (
@@ -1307,21 +1567,22 @@ export default function App() {
                                   }
                                 }}
                               >
-                                <span>
+                                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
                                   {e.kind === "dir" ? "📁" : e.kind === "symlink" ? "🔗" : "📄"}{" "}
                                   {e.name}
                                 </span>
                                 <span className="meta">
-                                  {e.size_bytes != null
-                                    ? `${(e.size_bytes / 1024).toFixed(1)} KB`
-                                    : e.kind}
+                                  {e.size_bytes != null ? fmtBytes(e.size_bytes) : e.kind}
+                                  {e.inode > 0 ? ` · #${e.inode}` : ""}
                                 </span>
                               </div>
                             );
                           })}
-                          {browseResult.entries.length === 0 && (
-                            <div style={{ padding: 12, color: "var(--muted)", fontSize: 12 }}>
-                              Directory is empty.
+                          {filteredEntries.length === 0 && (
+                            <div style={{ padding: 14, color: "var(--muted)", fontSize: 12 }}>
+                              {browseResult.entries.length === 0
+                                ? "This folder or volume is empty (or try selecting another APFS volume pill above, e.g. System / Data)."
+                                : "No files match your filter."}
                             </div>
                           )}
                         </div>
@@ -1329,25 +1590,70 @@ export default function App() {
                         <div>
                           {filePreview ? (
                             <>
-                              <div style={{ fontSize: 12, marginBottom: 6, color: "var(--muted)" }}>
-                                <strong>{filePreview.path}</strong> ({filePreview.size_bytes} bytes
-                                {filePreview.truncated ? ", truncated preview" : ""})
+                              <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+                                <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                                  <strong>{filePreview.path}</strong> ({fmtBytes(filePreview.size_bytes)}
+                                  {filePreview.is_binary ? ", binary" : ", text"}
+                                  {filePreview.truncated ? ", truncated" : ""})
+                                </div>
+                                <div className="row" style={{ gap: 4 }}>
+                                  <button
+                                    className={`btn sm ${previewMode === "text" ? "" : "secondary"}`}
+                                    onClick={() => setPreviewMode("text")}
+                                  >
+                                    Text
+                                  </button>
+                                  <button
+                                    className={`btn sm ${previewMode === "hex" ? "" : "secondary"}`}
+                                    onClick={() => setPreviewMode("hex")}
+                                  >
+                                    Hex
+                                  </button>
+                                  <button
+                                    className="btn secondary sm"
+                                    onClick={() => navigator.clipboard?.writeText(filePreview.path)}
+                                  >
+                                    Copy Path
+                                  </button>
+                                  <button
+                                    className="btn sm"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      runExportFile(
+                                        activeBrowseTarget,
+                                        browsePartNum,
+                                        browseVolIdx,
+                                        filePreview.path
+                                      )
+                                    }
+                                  >
+                                    Export to PC
+                                  </button>
+                                </div>
                               </div>
-                              <pre style={{ maxHeight: 260 }}>{filePreview.text_preview}</pre>
+                              <pre style={{ maxHeight: 320 }}>
+                                {previewMode === "hex"
+                                  ? filePreview.hex_preview
+                                  : filePreview.text_preview}
+                              </pre>
                             </>
                           ) : (
                             <div
                               style={{
-                                padding: 16,
+                                padding: 18,
                                 border: "1px dashed var(--border)",
                                 borderRadius: 8,
                                 color: "var(--muted)",
                                 fontSize: 12.5,
+                                lineHeight: 1.6,
                               }}
                             >
-                              Click any folder to navigate into APFS / EFI directories, or click any file (e.g.{" "}
-                              <code>/System/Library/CoreServices/SystemVersion.plist</code> or{" "}
-                              <code>/EFI/OC/config.plist</code>) to preview its contents directly inside Studio.
+                              <strong>macOS APFS &amp; EFI File Inspector</strong>
+                              <br />
+                              • Click any folder to drill into macOS APFS volumes or FAT32 EFI partitions.
+                              <br />• Click any file (like <code>SystemVersion.plist</code>,{" "}
+                              <code>config.plist</code>, kexts, or binaries) to view Text / Hex dumps or click{" "}
+                              <strong>Export to PC</strong> to extract a copy to your Studio workspace.
                             </div>
                           )}
                         </div>
@@ -1355,7 +1661,7 @@ export default function App() {
                     </>
                   ) : (
                     <div style={{ fontSize: 13, color: "var(--muted)" }}>
-                      Click <strong>Open in Drive Manager</strong> on any connected drive above (or enter a <code>.img</code> path) to browse its APFS macOS volumes and FAT32 EFI System Partition live.
+                      Click <strong>Open in File Explorer &amp; Manager</strong> on any drive above (make sure Studio is running as Administrator for raw physical disks), or paste any macOS <code>.img</code> path to browse its APFS &amp; EFI filesystems live.
                     </div>
                   )}
                 </>
@@ -1367,7 +1673,7 @@ export default function App() {
                     <>
                       <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 10 }}>
                         {espSummary?.access_note ??
-                          "Click 'Open in Drive Manager' to inspect this drive's EFI System Partition."}
+                          "Click 'Open in File Explorer & Manager' to inspect this drive's EFI System Partition."}
                       </div>
 
                       {espSummary && (
@@ -1492,7 +1798,7 @@ export default function App() {
                     </>
                   ) : (
                     <div style={{ color: "var(--muted)", fontSize: 13 }}>
-                      Click <strong>Open in Drive Manager</strong> on a drive to view partition diagnostics.
+                      Click <strong>Open in File Explorer &amp; Manager</strong> on a drive to view partition diagnostics.
                     </div>
                   )}
                 </>
@@ -1502,31 +1808,71 @@ export default function App() {
         )}
 
         {tab === "lab" && (
-          <div className="card">
-            <h3>Mach-O, KernelCollection (.kc) &amp; Ad-Hoc Signer</h3>
-            <div className="row" style={{ marginBottom: 10 }}>
-              <input
-                style={{ flex: 1, minWidth: 280 }}
-                placeholder="Path to Mach-O kext or BootKernelExtensions.kc..."
-                value={machoPath}
-                onChange={(e) => setMachoPath(e.target.value)}
-              />
-              <input
-                style={{ width: 240 }}
-                placeholder="Signing identifier"
-                value={signIdent}
-                onChange={(e) => setSignIdent(e.target.value)}
-              />
+          <>
+            <div className="card">
+              <h3>Mach-O, KernelCollection (.kc) &amp; Ad-Hoc Signer</h3>
+              <div className="row" style={{ marginBottom: 10 }}>
+                <input
+                  style={{ flex: 1, minWidth: 280 }}
+                  placeholder="Path to Mach-O kext or BootKernelExtensions.kc..."
+                  value={machoPath}
+                  onChange={(e) => setMachoPath(e.target.value)}
+                />
+                <input
+                  style={{ width: 240 }}
+                  placeholder="Signing identifier"
+                  value={signIdent}
+                  onChange={(e) => setSignIdent(e.target.value)}
+                />
+              </div>
+              <div className="row">
+                <button className="btn" onClick={runInspectMacho} disabled={busy}>
+                  Inspect Binary
+                </button>
+                <button className="btn warn" onClick={promptSignMacho} disabled={busy}>
+                  Ad-Hoc SHA-256 Sign
+                </button>
+              </div>
             </div>
-            <div className="row">
-              <button className="btn" onClick={runInspectMacho} disabled={busy}>
-                Inspect Binary
+
+            <div className="card">
+              <h3>Unpack Ambrosia 0.1.3 Firmware &amp; Intel x86_64 Migration Blueprint</h3>
+              <p style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 0 }}>
+                Disassembles the bare-metal AArch64 entry vector, locates Ambrosia&apos;s APFS/LocalPolicy/AuxKC/`vtable-disc` subsystems, and maps them directly to native Intel <code>x86_64</code> OpenCore + macOS 27+ bring-up.
+              </p>
+              <button className="btn" onClick={runInspectAmbrosia} disabled={busy}>
+                Unpack &amp; Analyze Ambrosia Firmware
               </button>
-              <button className="btn warn" onClick={promptSignMacho} disabled={busy}>
-                Ad-Hoc SHA-256 Sign
-              </button>
+              {ambrosiaSummary && (
+                <div style={{ marginTop: 12, fontSize: 12.5 }}>
+                  <div style={{ marginBottom: 8 }}>
+                    <span className="pill ok">{ambrosiaSummary.detected_version ?? "Ambrosia"}</span>
+                    <span className="pill">{fmtBytes(ambrosiaSummary.size_bytes)}</span>
+                    <span className="pill mac">{ambrosiaSummary.subsystems_detected.length} Subsystems Unpacked</span>
+                  </div>
+                  <div style={{ marginBottom: 8 }}>
+                    <strong>Subsystems Detected:</strong>
+                    {ambrosiaSummary.subsystems_detected.map((s, i) => (
+                      <div key={i} style={{ color: "var(--muted)" }}>• {s}</div>
+                    ))}
+                  </div>
+                  <div style={{ marginBottom: 8 }}>
+                    <strong>AuxKC &amp; Vtable Handover Hooks:</strong>
+                    {ambrosiaSummary.vtable_and_auxkc_hooks.map((h, i) => (
+                      <div key={i}>• {h}</div>
+                    ))}
+                  </div>
+                  <div style={{ marginBottom: 8 }}>
+                    <strong>Moving Away from vmapple → Native Intel x86_64:</strong>
+                    {ambrosiaSummary.x86_migration_notes.map((n, i) => (
+                      <div key={i} style={{ color: "var(--green)" }}>• {n}</div>
+                    ))}
+                  </div>
+                  <pre style={{ maxHeight: 160 }}>{ambrosiaSummary.entry_instructions.join("\n")}</pre>
+                </div>
+              )}
             </div>
-          </div>
+          </>
         )}
 
         {tab === "vm" && (
@@ -1535,34 +1881,41 @@ export default function App() {
             <div className="card">
               <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
                 <h3 style={{ margin: 0 }}>Native Desktop Hypervisor &amp; Vulkan Metal GPU Runtime (No Linux Required)</h3>
-                <button className="btn secondary sm" onClick={refreshVmDashboard} disabled={busy}>
-                  Refresh VMs &amp; Runtime
-                </button>
+                <div className="row" style={{ gap: 6 }}>
+                  <button
+                    className="btn secondary sm"
+                    onClick={runInjectVmGpuKexts}
+                    disabled={busy || !workspace?.has_efi}
+                  >
+                    Inject x86_64 Metal GPU Kexts into EFI
+                  </button>
+                  <button className="btn secondary sm" onClick={refreshVmDashboard} disabled={busy}>
+                    Refresh VMs &amp; Runtime
+                  </button>
+                </div>
               </div>
               {nativeRuntime ? (
                 <>
                   <div>
                     <span className={`pill ${nativeRuntime.has_reims_vgpu ? "ok" : "warn"}`}>
-                      reims-vgpu Vulkan Metal GUI: {nativeRuntime.has_reims_vgpu ? "READY" : "Not Installed"}
+                      reims-vgpu Vulkan Metal GUI: {nativeRuntime.has_reims_vgpu ? "READY (Hardware GPU)" : "Not Installed"}
                     </span>
                     <span className={`pill ${nativeRuntime.qemu_x86_exe ? "ok" : "warn"}`}>
-                      x86_64 QEMU ({nativeRuntime.default_accel_x86}): {nativeRuntime.qemu_x86_exe ? "Ready" : "Missing"}
+                      x86_64 QEMU ({nativeRuntime.default_accel_x86} Near-Bare-Metal): {nativeRuntime.qemu_x86_exe ? "Ready" : "Missing"}
                     </span>
                     <span className={`pill ${nativeRuntime.qemu_arm64_exe ? "ok" : "warn"}`}>
-                      ARM64 vmapple QEMU ({nativeRuntime.default_accel_arm64}): {nativeRuntime.qemu_arm64_exe ? "Ready" : "Missing"}
+                      ARM64 vmapple ({nativeRuntime.default_accel_arm64} + IMPDEF PAC): {nativeRuntime.qemu_arm64_exe ? "Ready" : "Missing"}
                     </span>
                     <span className={`pill ${nativeRuntime.ambrosia_bin_path ? "ok" : ""}`}>
-                      Ambrosia Firmware: {nativeRuntime.ambrosia_bin_path ? "Ready" : "Optional"}
+                      Ambrosia: {nativeRuntime.ambrosia_bin_path ? "Ready" : "Optional"}
                     </span>
                     <span className={`pill ${nativeRuntime.ovmf_code_path ? "ok" : ""}`}>
                       UEFI OVMF: {nativeRuntime.ovmf_code_path ? "Ready" : "Optional"}
                     </span>
                   </div>
-                  {nativeRuntime.notes.map((n, i) => (
-                    <div key={i} style={{ fontSize: 12, color: "var(--muted)", marginTop: 6 }}>
-                      • {n}
-                    </div>
-                  ))}
+                  <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 6 }}>
+                    • <strong>Fastest Bare-Metal-Class Speed on Intel:</strong> Choose <strong>x86_64 (macOS 12–26 Tahoe)</strong> for native hardware WHPX CPU + RTX Vulkan Metal GPU. For <strong>macOS 27 Golden Gate (arm64)</strong>, OpenDarwinBoot enables <code>pauth-impdef=on</code>, 1 GiB JIT cache, writeback disk, and 8 vCPUs / 12 GB RAM for maximum TCG speed.
+                  </div>
                 </>
               ) : (
                 <div style={{ color: "var(--muted)", fontSize: 13 }}>Detecting native QEMU &amp; Vulkan GPU runtime...</div>
@@ -1585,7 +1938,7 @@ export default function App() {
                         <span className="pill mac">{vm.macos_version}</span>
                         <span className="pill">{vm.arch}</span>
                         <span className={`pill ${vm.gpu_mode === "reims-vgpu" ? "ok" : ""}`}>
-                          {vm.gpu_mode === "reims-vgpu" ? "Vulkan Metal GUI" : vm.gpu_mode}
+                          {vm.gpu_mode === "reims-vgpu" ? "Vulkan Metal GPU" : vm.gpu_mode}
                         </span>
                       </div>
                       <span className={`pill ${vm.running ? "ok" : "warn"}`}>
@@ -1596,11 +1949,73 @@ export default function App() {
                       {vm.cpu_cores} vCPUs · {(vm.memory_mb / 1024).toFixed(1)} GB RAM · {vm.disk_gb} GB Disk · {vm.resolution} · SSH localhost:{vm.ssh_port}
                       <div style={{ marginTop: 3 }}>{vm.status_note}</div>
                     </div>
+
+                    {editingVmId === vm.id && !vm.running && (
+                      <div style={{ padding: 10, background: "#090d14", borderRadius: 8, border: "1px solid var(--border)", marginBottom: 10 }}>
+                        <div className="form-grid" style={{ marginBottom: 8 }}>
+                          <div className="field">
+                            <label>vCPUs</label>
+                            <input
+                              type="number"
+                              min={2}
+                              max={16}
+                              value={editVmCores}
+                              onChange={(e) => setEditVmCores(Number(e.target.value))}
+                            />
+                          </div>
+                          <div className="field">
+                            <label>RAM (MB — e.g. 12288 = 12 GB)</label>
+                            <input
+                              type="number"
+                              min={4096}
+                              max={32768}
+                              step={2048}
+                              value={editVmRamMb}
+                              onChange={(e) => setEditVmRamMb(Number(e.target.value))}
+                            />
+                          </div>
+                          <div className="field">
+                            <label>Resolution</label>
+                            <select value={editVmRes} onChange={(e) => setEditVmRes(e.target.value)}>
+                              <option value="1920x1080">1920x1080 (Full HD)</option>
+                              <option value="2560x1440">2560x1440 (QHD)</option>
+                              <option value="1280x800">1280x800 (Fastest)</option>
+                              <option value="3840x2160">3840x2160 (4K)</option>
+                            </select>
+                          </div>
+                          <div className="field">
+                            <label>GPU Mode</label>
+                            <select value={editVmGpu} onChange={(e) => setEditVmGpu(e.target.value)}>
+                              <option value="reims-vgpu">reims-vgpu (Vulkan Metal GPU)</option>
+                              <option value="vmware-svga">GTK Standard Display</option>
+                            </select>
+                          </div>
+                        </div>
+                        <div className="row">
+                          <button className="btn sm" onClick={() => saveVmEdits(vm.id)} disabled={busy}>
+                            Save CPU / RAM / GPU Settings
+                          </button>
+                          <button className="btn secondary sm" onClick={() => setEditingVmId(null)}>
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="row">
                       {!vm.running ? (
-                        <button className="btn sm" onClick={() => runStartVm(vm)} disabled={busy}>
-                          ▶ Launch Desktop GUI
-                        </button>
+                        <>
+                          <button className="btn sm" onClick={() => runStartVm(vm)} disabled={busy}>
+                            ▶ Launch Desktop GUI
+                          </button>
+                          <button
+                            className="btn secondary sm"
+                            onClick={() => startEditingVm(vm)}
+                            disabled={busy}
+                          >
+                            Tune CPU / RAM / GPU
+                          </button>
+                        </>
                       ) : (
                         <button className="btn warn sm" onClick={() => runStopVm(vm)} disabled={busy}>
                           ■ Stop VM
@@ -1662,15 +2077,15 @@ export default function App() {
                 <div className="field">
                   <label>Architecture</label>
                   <select value={newVmArch} onChange={(e) => setNewVmArch(e.target.value)}>
-                    <option value="auto">Auto (x86_64 for 12–26, arm64 for 27)</option>
-                    <option value="x86_64">x86_64 (OpenCore Q35 + WHPX/KVM/HVF)</option>
-                    <option value="arm64">ARM64 (Apple vmapple + Ambrosia)</option>
+                    <option value="auto">Auto (x86_64 WHPX for 12–26, arm64 for 27)</option>
+                    <option value="x86_64">x86_64 (Near-Bare-Metal WHPX/KVM + Metal GPU)</option>
+                    <option value="arm64">ARM64 (Apple vmapple + Ambrosia + Metal GPU)</option>
                   </select>
                 </div>
                 <div className="field">
                   <label>Virtual GPU / Display</label>
                   <select value={newVmGpu} onChange={(e) => setNewVmGpu(e.target.value)}>
-                    <option value="reims-vgpu">reims-vgpu (Native Vulkan Metal GUI Window)</option>
+                    <option value="reims-vgpu">reims-vgpu (Native Vulkan Metal GPU Window)</option>
                     <option value="vmware-svga">Standard GTK Display (vmware-svga)</option>
                   </select>
                 </div>
@@ -1689,7 +2104,8 @@ export default function App() {
                   <input
                     type="number"
                     min={4096}
-                    step={1024}
+                    max={32768}
+                    step={2048}
                     value={newVmRamMb}
                     onChange={(e) => setNewVmRamMb(Number(e.target.value))}
                   />
@@ -1709,7 +2125,7 @@ export default function App() {
                   <select value={newVmRes} onChange={(e) => setNewVmRes(e.target.value)}>
                     <option value="1920x1080">1920x1080 (Full HD)</option>
                     <option value="2560x1440">2560x1440 (QHD)</option>
-                    <option value="1280x800">1280x800 (Compact)</option>
+                    <option value="1280x800">1280x800 (Fastest)</option>
                     <option value="3840x2160">3840x2160 (4K)</option>
                   </select>
                 </div>
@@ -1727,7 +2143,7 @@ export default function App() {
               </div>
             </div>
 
-            {/* Secondary Expandable Advanced Tools (IPSW Analyzer & Proxmox/KVM Script Export) */}
+            {/* Secondary Expandable Advanced Tools */}
             <div className="card">
               <div
                 className="row"

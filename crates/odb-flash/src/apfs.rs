@@ -26,6 +26,7 @@ pub struct ApfsVolumeSummary {
     pub root_tree_oid: u64,
     pub omap_oid: u64,
     pub fext_tree_oid: u64,
+    pub encrypted: bool,
     pub detected_macos_version: Option<String>,
     pub detected_macos_build: Option<String>,
 }
@@ -54,7 +55,38 @@ pub struct ApfsFilePreview {
     pub inode: u64,
     pub size_bytes: u64,
     pub text_preview: String,
+    pub hex_preview: String,
+    pub is_binary: bool,
     pub truncated: bool,
+}
+
+pub fn format_hex_dump(bytes: &[u8], max_bytes: usize) -> String {
+    let slice = &bytes[..bytes.len().min(max_bytes)];
+    let mut out = String::new();
+    for (i, chunk) in slice.chunks(16).enumerate() {
+        let off = i * 16;
+        out.push_str(&format!("{:08x}  ", off));
+        for j in 0..16 {
+            if j < chunk.len() {
+                out.push_str(&format!("{:02x} ", chunk[j]));
+            } else {
+                out.push_str("   ");
+            }
+            if j == 7 {
+                out.push(' ');
+            }
+        }
+        out.push_str(" |");
+        for &b in chunk {
+            if (0x20..=0x7E).contains(&b) {
+                out.push(b as char);
+            } else {
+                out.push('.');
+            }
+        }
+        out.push_str("|\n");
+    }
+    out
 }
 
 fn r_u16(b: &[u8], o: usize) -> u16 {
@@ -265,6 +297,8 @@ impl<R: Read + Seek> ApfsReader<R> {
                 continue;
             }
             let alloc_blocks = r_u64(&blk, 80);
+            let fs_flags = r_u64(&blk, 96); // apfs_fs_flags: 0x01 = APFS_FS_UNENCRYPTED
+            let encrypted = (fs_flags & 0x01) == 0 && (fs_flags & 0x08) == 0;
             let omap_oid = r_u64(&blk, 128);
             let root_tree_oid = r_u64(&blk, 136);
             let fext_tree_oid = if blk.len() >= 1040 { r_u64(&blk, 1032) } else { 0 };
@@ -277,7 +311,7 @@ impl<R: Read + Seek> ApfsReader<R> {
             let role = apfs_role_name(r_u16(&blk, 964));
 
             let mut vol = ApfsVolumeSummary {
-                index: idx,
+                index: volumes.len(),
                 fs_oid,
                 name,
                 role,
@@ -286,6 +320,7 @@ impl<R: Read + Seek> ApfsReader<R> {
                 root_tree_oid,
                 omap_oid,
                 fext_tree_oid,
+                encrypted,
                 detected_macos_version: None,
                 detected_macos_build: None,
             };
@@ -417,7 +452,16 @@ impl<R: Read + Seek> ApfsReader<R> {
                 }
                 let k_hdr = r_u64(&blk, kp);
                 let raw_child = r_u64(&blk, val_end - v_off);
-                let child_oid = child_base.saturating_add(raw_child);
+                let child_oid = if child_base != 0 {
+                    let rel = child_base.saturating_add(raw_child);
+                    if !is_virtual || self.omap_lookup(vol_omap_tree, rel, self.latest_xid)?.is_some() {
+                        rel
+                    } else {
+                        raw_child
+                    }
+                } else {
+                    raw_child
+                };
                 entries.push((k_hdr, child_oid));
             }
 
@@ -589,12 +633,12 @@ impl<R: Read + Seek> ApfsReader<R> {
         self.list_dir_by_inode(vol, ino)
     }
 
-    pub fn read_file_by_path(
+    pub fn read_file_bytes_by_path(
         &mut self,
         vol: &ApfsVolumeSummary,
         path: &str,
         max_bytes: usize,
-    ) -> Result<ApfsFilePreview> {
+    ) -> Result<(u64, u64, Vec<u8>)> {
         let (ino, kind) = self.resolve_path_inode(vol, path)?;
         if kind == "dir" {
             bail!("'{}' is a directory, not a file", path);
@@ -651,16 +695,36 @@ impl<R: Read + Seek> ApfsReader<R> {
                 out.extend_from_slice(&tmp);
             }
         }
+        Ok((ino, total_size, out))
+    }
 
+    pub fn read_file_by_path(
+        &mut self,
+        vol: &ApfsVolumeSummary,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<ApfsFilePreview> {
+        let (ino, total_size, out) = self.read_file_bytes_by_path(vol, path, max_bytes)?;
         let truncated = total_size > max_bytes as u64;
-        let text_preview = String::from_utf8_lossy(&out)
-            .trim_end_matches('\0')
-            .to_string();
+        let trimmed = match out.iter().rposition(|&b| b != 0) {
+            Some(last) => &out[..=last],
+            None => &[],
+        };
+        let non_text = trimmed
+            .iter()
+            .take(512)
+            .filter(|&&b| b < 0x09 || (b > 0x0D && b < 0x20))
+            .count();
+        let is_binary = !trimmed.is_empty() && non_text * 10 > trimmed.len().min(512);
+        let text_preview = String::from_utf8_lossy(trimmed).to_string();
+        let hex_preview = format_hex_dump(&out, 4096);
         Ok(ApfsFilePreview {
             path: path.to_string(),
             inode: ino,
             size_bytes: total_size,
             text_preview,
+            hex_preview,
+            is_binary,
             truncated,
         })
     }

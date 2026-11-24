@@ -1,12 +1,128 @@
-use crate::apfs::{ApfsContainerListing, ApfsDirEntry, ApfsFilePreview, ApfsReader};
+use crate::apfs::{format_hex_dump, ApfsContainerListing, ApfsDirEntry, ApfsFilePreview, ApfsReader};
 use crate::{list_target_drives, run_hidden_powershell};
 use anyhow::{bail, Context, Result};
 use fatfs::{FileSystem, FsOptions};
 use fscommon::StreamSlice;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+
+/// 4096-byte sector-aligned, 64 KiB block-cached reader wrapper so Windows raw disk handles
+/// (`\\.\PhysicalDriveN`) never fail with `ERROR_INVALID_PARAMETER` (os error 87) on unaligned
+/// or sub-sector reads from `fatfs` or `ApfsReader`.
+pub struct SectorAlignedReader<R: Read + Seek> {
+    inner: R,
+    pos: u64,
+    total_len: Option<u64>,
+    cache: HashMap<u64, Vec<u8>>,
+}
+
+const ALIGN_BLOCK: u64 = 65536; // 64 KiB (exact multiple of both 512 and 4096 bytes)
+
+impl<R: Read + Seek> SectorAlignedReader<R> {
+    pub fn new(inner: R, total_len: Option<u64>) -> Self {
+        Self {
+            inner,
+            pos: 0,
+            total_len,
+            cache: HashMap::new(),
+        }
+    }
+
+    fn fetch_block(&mut self, blk_idx: u64) -> std::io::Result<&[u8]> {
+        if !self.cache.contains_key(&blk_idx) {
+            if self.cache.len() >= 128 {
+                self.cache.clear();
+            }
+            let off = blk_idx * ALIGN_BLOCK;
+            self.inner.seek(SeekFrom::Start(off))?;
+            let mut buf = vec![0u8; ALIGN_BLOCK as usize];
+            let mut got = 0usize;
+            while got < buf.len() {
+                match self.inner.read(&mut buf[got..]) {
+                    Ok(0) => break,
+                    Ok(n) => got += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        if got > 0 {
+                            break;
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            buf.truncate(got);
+            self.cache.insert(blk_idx, buf);
+        }
+        Ok(self.cache.get(&blk_idx).map(|v| v.as_slice()).unwrap_or(&[]))
+    }
+}
+
+impl<R: Read + Seek> Read for SectorAlignedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let cur_pos = self.pos;
+        let total_len = self.total_len;
+        if let Some(lim) = total_len {
+            if cur_pos >= lim {
+                return Ok(0);
+            }
+        }
+        let blk_idx = cur_pos / ALIGN_BLOCK;
+        let in_blk = (cur_pos % ALIGN_BLOCK) as usize;
+        let blk = self.fetch_block(blk_idx)?;
+        if in_blk >= blk.len() {
+            return Ok(0);
+        }
+        let avail = blk.len() - in_blk;
+        let mut to_copy = avail.min(buf.len());
+        if let Some(lim) = total_len {
+            to_copy = to_copy.min((lim - cur_pos) as usize);
+        }
+        buf[..to_copy].copy_from_slice(&blk[in_blk..in_blk + to_copy]);
+        self.pos = cur_pos + to_copy as u64;
+        Ok(to_copy)
+    }
+}
+
+impl<R: Read + Seek> Seek for SectorAlignedReader<R> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        let next: i128 = match pos {
+            SeekFrom::Start(o) => o as i128,
+            SeekFrom::Current(d) => self.pos as i128 + d as i128,
+            SeekFrom::End(d) => {
+                let end = self.total_len.ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::Unsupported, "Unknown raw disk end")
+                })?;
+                end as i128 + d as i128
+            }
+        };
+        if next < 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Negative seek",
+            ));
+        }
+        self.pos = next as u64;
+        Ok(self.pos)
+    }
+}
+
+impl<R: Read + Seek> Write for SectorAlignedReader<R> {
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Read-only aligned disk reader",
+        ))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EspBootConfigSummary {
@@ -121,10 +237,11 @@ pub fn inspect_esp_filesystem(device_path: &str) -> Result<EspBootConfigSummary>
         return inspect_mounted_esp_dir(&root, format!("Read mounted ESP at {}:\\", letter));
     }
 
-    // Path 2: Direct read-only raw FAT32 read via StreamSlice (requires Admin/root on Windows/Linux)
+    // Path 2: Direct read-only raw FAT32 read via SectorAlignedReader + StreamSlice (requires Admin/root)
     match OpenOptions::new().read(true).open(&drive.device_path) {
         Ok(file) => {
-            let slice = StreamSlice::new(file, esp.offset_bytes, esp.offset_bytes + esp.size_bytes)
+            let aligned = SectorAlignedReader::new(file, Some(drive.size_bytes));
+            let slice = StreamSlice::new(aligned, esp.offset_bytes, esp.offset_bytes + esp.size_bytes)
                 .context("Failed to slice ESP partition bounds")?;
             let fs = FileSystem::new(slice, FsOptions::new())
                 .context("Failed to mount FAT32 EFI System Partition read-only")?;
@@ -253,11 +370,38 @@ fn inspect_mounted_esp_dir(root: &Path, note: String) -> Result<EspBootConfigSum
     })
 }
 
+fn pick_best_apfs_volume<'a>(
+    listing: &'a ApfsContainerListing,
+    requested_idx: Option<usize>,
+) -> Option<&'a crate::apfs::ApfsVolumeSummary> {
+    if let Some(idx) = requested_idx {
+        if let Some(v) = listing.volumes.get(idx) {
+            return Some(v);
+        }
+    }
+    listing
+        .volumes
+        .iter()
+        .find(|v| v.role == "System" && !v.encrypted)
+        .or_else(|| listing.volumes.iter().find(|v| v.role == "Data" && !v.encrypted))
+        .or_else(|| listing.volumes.iter().find(|v| v.role == "Standard" && !v.encrypted))
+        .or_else(|| listing.volumes.first())
+}
+
 /// Browse directories on either a physical drive's APFS / EFI partition OR a raw disk `.img` file!
 pub fn browse_drive_filesystem(
     device_path: &str,
     partition_number: u32,
     volume_index: usize,
+    path: &str,
+) -> Result<DriveBrowseResult> {
+    browse_drive_filesystem_opt(device_path, partition_number, Some(volume_index), path)
+}
+
+pub fn browse_drive_filesystem_opt(
+    device_path: &str,
+    partition_number: u32,
+    volume_index: Option<usize>,
     path: &str,
 ) -> Result<DriveBrowseResult> {
     let norm_path = if path.trim().is_empty() { "/" } else { path.trim() };
@@ -266,17 +410,25 @@ pub fn browse_drive_filesystem(
     let path_obj = Path::new(device_path);
     if path_obj.is_file() {
         let f = File::open(path_obj)?;
+        let file_len = f.metadata().ok().map(|m| m.len());
         let (part_off, part_len, fs_kind) = find_gpt_partition_in_file(path_obj, partition_number)?;
+        let aligned = SectorAlignedReader::new(f, file_len);
         if fs_kind.contains("APFS") {
-            let mut apfs = ApfsReader::open(f, part_off)?;
+            let mut apfs = ApfsReader::open(aligned, part_off)?;
             let listing = apfs.list_volumes()?;
-            let vol = listing
-                .volumes
-                .get(volume_index)
-                .or_else(|| listing.volumes.first())
+            let vol = pick_best_apfs_volume(&listing, volume_index)
                 .cloned()
                 .context("No APFS volumes found in container")?;
-            let entries = apfs.list_dir_by_path(&vol, norm_path)?;
+            let entries = if vol.encrypted {
+                Vec::new()
+            } else {
+                apfs.list_dir_by_path(&vol, norm_path)?
+            };
+            let note = if vol.encrypted {
+                format!("APFS volume '{}' is FileVault-encrypted; unencrypted metadata only.", vol.name)
+            } else {
+                format!("Read-only APFS browse of volume '{}' ({} entries).", vol.name, entries.len())
+            };
             return Ok(DriveBrowseResult {
                 device_path: device_path.to_string(),
                 partition_number,
@@ -284,10 +436,10 @@ pub fn browse_drive_filesystem(
                 path: norm_path.to_string(),
                 entries,
                 apfs_container: Some(listing),
-                note: format!("Read-only APFS browse of volume '{}' on image.", vol.name),
+                note,
             });
         } else {
-            let entries = browse_fat32_slice(f, part_off, part_len, norm_path)?;
+            let entries = browse_fat32_slice(aligned, part_off, part_len, norm_path)?;
             return Ok(DriveBrowseResult {
                 device_path: device_path.to_string(),
                 partition_number,
@@ -316,21 +468,28 @@ pub fn browse_drive_filesystem(
         .open(&drive.device_path)
         .with_context(|| {
             format!(
-                "Cannot open '{}' raw for filesystem reading (relaunch OpenDarwinBoot as Administrator)",
+                "Cannot open '{}' raw for filesystem reading — click 'Relaunch as Administrator (UAC)' to browse physical APFS/EFI partitions.",
                 drive.device_path
             )
         })?;
+    let aligned = SectorAlignedReader::new(f, Some(drive.size_bytes));
 
     if part.is_macos {
-        let mut apfs = ApfsReader::open(f, part.offset_bytes)?;
+        let mut apfs = ApfsReader::open(aligned, part.offset_bytes)?;
         let listing = apfs.list_volumes()?;
-        let vol = listing
-            .volumes
-            .get(volume_index)
-            .or_else(|| listing.volumes.first())
+        let vol = pick_best_apfs_volume(&listing, volume_index)
             .cloned()
             .context("No APFS volumes found in container")?;
-        let entries = apfs.list_dir_by_path(&vol, norm_path)?;
+        let entries = if vol.encrypted {
+            Vec::new()
+        } else {
+            apfs.list_dir_by_path(&vol, norm_path)?
+        };
+        let note = if vol.encrypted {
+            format!("Volume '{}' is FileVault-encrypted. Select an unencrypted volume (e.g. System / Preboot / Recovery) or unlock in macOS.", vol.name)
+        } else {
+            format!("Live sector-aligned APFS browse of '{}' ({} item(s)).", vol.name, entries.len())
+        };
         Ok(DriveBrowseResult {
             device_path: drive.device_path,
             partition_number,
@@ -338,10 +497,10 @@ pub fn browse_drive_filesystem(
             path: norm_path.to_string(),
             entries,
             apfs_container: Some(listing),
-            note: format!("Live read-only APFS browse of '{}'.", vol.name),
+            note,
         })
     } else if part.is_efi {
-        let entries = browse_fat32_slice(f, part.offset_bytes, part.size_bytes, norm_path)?;
+        let entries = browse_fat32_slice(aligned, part.offset_bytes, part.size_bytes, norm_path)?;
         Ok(DriveBrowseResult {
             device_path: drive.device_path,
             partition_number,
@@ -349,7 +508,7 @@ pub fn browse_drive_filesystem(
             path: norm_path.to_string(),
             entries,
             apfs_container: None,
-            note: "Live read-only FAT32 EFI browse.".to_string(),
+            note: "Live sector-aligned FAT32 EFI browse.".to_string(),
         })
     } else {
         bail!(
@@ -360,17 +519,90 @@ pub fn browse_drive_filesystem(
     }
 }
 
-/// Read a text/plist file preview from an APFS volume or FAT32 ESP on a physical drive or `.img`.
+/// Read a text/hex file preview from an APFS volume or FAT32 ESP on a physical drive or `.img`.
 pub fn read_drive_file_preview(
     device_path: &str,
     partition_number: u32,
     volume_index: usize,
     file_path: &str,
 ) -> Result<ApfsFilePreview> {
+    let (aligned, part_off, part_len, is_apfs) = open_partition_reader(device_path, partition_number)?;
+
+    if is_apfs {
+        let mut apfs = ApfsReader::open(aligned, part_off)?;
+        let listing = apfs.list_volumes()?;
+        let vol = listing
+            .volumes
+            .get(volume_index)
+            .or_else(|| listing.volumes.first())
+            .cloned()
+            .context("No APFS volumes found")?;
+        apfs.read_file_by_path(&vol, file_path, 131072)
+    } else {
+        let buf = read_fat32_file_bytes(aligned, part_off, part_len, file_path, 131072)?;
+        let total = buf.len() as u64;
+        let truncated = buf.len() >= 131072;
+        let non_text = buf
+            .iter()
+            .take(512)
+            .filter(|&&b| b < 0x09 || (b > 0x0D && b < 0x20))
+            .count();
+        let is_binary = !buf.is_empty() && non_text * 10 > buf.len().min(512);
+        let text_preview = String::from_utf8_lossy(&buf).to_string();
+        let hex_preview = format_hex_dump(&buf, 4096);
+        Ok(ApfsFilePreview {
+            path: file_path.to_string(),
+            inode: 0,
+            size_bytes: total,
+            text_preview,
+            hex_preview,
+            is_binary,
+            truncated,
+        })
+    }
+}
+
+/// Export a file (up to 64 MiB) from a macOS APFS volume or FAT32 EFI partition to a local path.
+pub fn export_drive_file(
+    device_path: &str,
+    partition_number: u32,
+    volume_index: usize,
+    file_path: &str,
+    dest_path: &Path,
+) -> Result<u64> {
+    let (aligned, part_off, part_len, is_apfs) = open_partition_reader(device_path, partition_number)?;
+    let max_export = 64 * 1024 * 1024;
+    let bytes = if is_apfs {
+        let mut apfs = ApfsReader::open(aligned, part_off)?;
+        let listing = apfs.list_volumes()?;
+        let vol = listing
+            .volumes
+            .get(volume_index)
+            .or_else(|| listing.volumes.first())
+            .cloned()
+            .context("No APFS volumes found")?;
+        let (_, _, raw) = apfs.read_file_bytes_by_path(&vol, file_path, max_export)?;
+        raw
+    } else {
+        read_fat32_file_bytes(aligned, part_off, part_len, file_path, max_export)?
+    };
+    if let Some(parent) = dest_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(dest_path, &bytes)?;
+    Ok(bytes.len() as u64)
+}
+
+fn open_partition_reader(
+    device_path: &str,
+    partition_number: u32,
+) -> Result<(SectorAlignedReader<File>, u64, u64, bool)> {
     let path_obj = Path::new(device_path);
-    let (f, part_off, part_len, is_apfs) = if path_obj.is_file() {
+    if path_obj.is_file() {
         let (off, len, kind) = find_gpt_partition_in_file(path_obj, partition_number)?;
-        (File::open(path_obj)?, off, len, kind.contains("APFS"))
+        let f = File::open(path_obj)?;
+        let flen = f.metadata().ok().map(|m| m.len());
+        Ok((SectorAlignedReader::new(f, flen), off, len, kind.contains("APFS")))
     } else {
         let drives = list_target_drives()?;
         let drive = drives
@@ -383,49 +615,55 @@ pub fn read_drive_file_preview(
             .find(|p| p.partition_number == partition_number)
             .with_context(|| format!("Partition {} not found", partition_number))?;
         let f = OpenOptions::new().read(true).open(&drive.device_path).with_context(|| {
-            format!("Cannot open '{}' raw (run as Administrator)", drive.device_path)
+            format!("Cannot open '{}' raw (relaunch OpenDarwinBoot as Administrator)", drive.device_path)
         })?;
-        (f, part.offset_bytes, part.size_bytes, part.is_macos)
-    };
-
-    if is_apfs {
-        let mut apfs = ApfsReader::open(f, part_off)?;
-        let listing = apfs.list_volumes()?;
-        let vol = listing
-            .volumes
-            .get(volume_index)
-            .or_else(|| listing.volumes.first())
-            .cloned()
-            .context("No APFS volumes found")?;
-        apfs.read_file_by_path(&vol, file_path, 65536)
-    } else {
-        let slice = StreamSlice::new(f, part_off, part_off + part_len)?;
-        let fs = FileSystem::new(slice, FsOptions::new())?;
-        let mut cur = fs.root_dir();
-        let segs: Vec<&str> = file_path.split('/').filter(|s| !s.is_empty()).collect();
-        if segs.is_empty() {
-            bail!("Empty file path");
-        }
-        for seg in &segs[..segs.len() - 1] {
-            cur = cur.open_dir(seg)?;
-        }
-        let mut file = cur.open_file(segs[segs.len() - 1])?;
-        let mut buf = Vec::new();
-        file.read_to_end(&mut buf)?;
-        let truncated = buf.len() > 65536;
-        let text_preview = String::from_utf8_lossy(&buf[..buf.len().min(65536)]).to_string();
-        Ok(ApfsFilePreview {
-            path: file_path.to_string(),
-            inode: 0,
-            size_bytes: buf.len() as u64,
-            text_preview,
-            truncated,
-        })
+        Ok((
+            SectorAlignedReader::new(f, Some(drive.size_bytes)),
+            part.offset_bytes,
+            part.size_bytes,
+            part.is_macos,
+        ))
     }
 }
 
-fn browse_fat32_slice(f: File, offset: u64, size: u64, path: &str) -> Result<Vec<ApfsDirEntry>> {
-    let slice = StreamSlice::new(f, offset, offset + size)?;
+fn read_fat32_file_bytes<R: Read + Seek + Write>(
+    reader: R,
+    offset: u64,
+    size: u64,
+    file_path: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    let slice = StreamSlice::new(reader, offset, offset + size)?;
+    let fs = FileSystem::new(slice, FsOptions::new())?;
+    let mut cur = fs.root_dir();
+    let segs: Vec<&str> = file_path.split('/').filter(|s| !s.is_empty()).collect();
+    if segs.is_empty() {
+        bail!("Empty file path");
+    }
+    for seg in &segs[..segs.len() - 1] {
+        cur = cur.open_dir(seg)?;
+    }
+    let mut file = cur.open_file(segs[segs.len() - 1])?;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    while buf.len() < max_bytes {
+        let want = chunk.len().min(max_bytes - buf.len());
+        let n = file.read(&mut chunk[..want])?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    Ok(buf)
+}
+
+fn browse_fat32_slice<R: Read + Seek + Write>(
+    reader: R,
+    offset: u64,
+    size: u64,
+    path: &str,
+) -> Result<Vec<ApfsDirEntry>> {
+    let slice = StreamSlice::new(reader, offset, offset + size)?;
     let fs = FileSystem::new(slice, FsOptions::new())?;
     let mut cur = fs.root_dir();
     for seg in path.split('/').filter(|s| !s.is_empty()) {

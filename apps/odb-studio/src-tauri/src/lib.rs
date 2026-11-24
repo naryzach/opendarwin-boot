@@ -4,13 +4,14 @@ use odb_flash::{
     EspBootConfigSummary, EspInstallSummary, FlashSummary, ImageBuildSummary,
     MacDriveInspectSummary, TargetDriveInfo,
 };
-use odb_kc::{AdHocSignSummary, Im4pUnpackSummary, MachOInspectResult};
+use odb_kc::{AdHocSignSummary, AmbrosiaUnpackSummary, Im4pUnpackSummary, MachOInspectResult};
 use odb_probe::{FirmwareDumpSummary, HardwareProfile};
 use odb_solver::BuildPlan;
 use odb_synth::SynthSummary;
 use odb_vm::{
     CreateVmRequest, MacOS27ExtractSummary, MacOS27FirmwareCatalogEntry, MacOS27VmStatus,
-    ManagedVm, NativeVmRuntime, VmExportRequest, VmExportSummary, VmLogSnapshot, VmRuntimeProbe,
+    ManagedVm, NativeVmRuntime, UpdateVmConfigRequest, VmExportRequest, VmExportSummary,
+    VmLogSnapshot, VmRuntimeProbe,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -601,17 +602,46 @@ async fn cmd_browse_drive(
     volume_index: Option<usize>,
     path: String,
 ) -> Result<DriveBrowseResult, String> {
-    let vol = volume_index.unwrap_or(0);
     let _ = app.emit(
         "odb-status",
         format!("Browsing {} Partition {} ({})...", device_path, partition_number, path),
     );
     tauri::async_runtime::spawn_blocking(move || {
-        odb_flash::browse_drive_filesystem(&device_path, partition_number, vol, &path)
+        odb_flash::browse_drive_filesystem_opt(&device_path, partition_number, volume_index, &path)
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cmd_export_drive_file(
+    app: AppHandle,
+    device_path: String,
+    partition_number: u32,
+    volume_index: Option<usize>,
+    file_path: String,
+) -> Result<String, String> {
+    let vol = volume_index.unwrap_or(0);
+    let base_name = PathBuf::from(&file_path)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "exported_file.bin".to_string());
+    let dest = default_workspace_root(&app).join("exports").join(&base_name);
+    let dest_clone = dest.clone();
+    let _ = app.emit(
+        "odb-status",
+        format!("Exporting {} -> {}...", file_path, dest.display()),
+    );
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        odb_flash::export_drive_file(&device_path, partition_number, vol, &file_path, &dest_clone)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())?;
+    let msg = format!("Exported {} bytes to {}", bytes, dest.display());
+    let _ = app.emit("odb-status", &msg);
+    Ok(msg)
 }
 
 #[tauri::command]
@@ -816,6 +846,64 @@ async fn cmd_read_vm_logs(app: AppHandle, vm_id: String) -> Result<VmLogSnapshot
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn cmd_update_vm_config(
+    app: AppHandle,
+    req: UpdateVmConfigRequest,
+) -> Result<ManagedVm, String> {
+    let ws = default_workspace_root(&app);
+    let res = tauri::async_runtime::spawn_blocking(move || odb_vm::update_managed_vm_config(&ws, &req))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("odb-status", format!("Updated VM '{}': {}", res.name, res.status_note));
+    Ok(res)
+}
+
+#[tauri::command]
+async fn cmd_inject_vm_gpu_kexts(
+    app: AppHandle,
+    efi_dir: Option<String>,
+) -> Result<String, String> {
+    let ws = default_workspace_root(&app);
+    let target_efi = resolve_ws_path(&app, efi_dir, "studio_efi");
+    let _ = app.emit("odb-status", "Injecting x86_64 reims-vgpu Metal GPU kexts into OpenCore EFI...");
+    let msg = tauri::async_runtime::spawn_blocking(move || {
+        odb_vm::inject_reims_vgpu_x86_kexts_into_efi(&ws, &target_efi)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit("odb-status", &msg);
+    Ok(msg)
+}
+
+#[tauri::command]
+async fn cmd_inspect_ambrosia(
+    app: AppHandle,
+    path: Option<String>,
+) -> Result<AmbrosiaUnpackSummary, String> {
+    let ws = default_workspace_root(&app);
+    let pb = match path.filter(|s| !s.trim().is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => ws.join("runtime/ambrosia-0.1.3.bin"),
+    };
+    let _ = app.emit("odb-status", format!("Unpacking Ambrosia firmware {}...", pb.display()));
+    let res = tauri::async_runtime::spawn_blocking(move || odb_kc::inspect_ambrosia_firmware(&pb))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "odb-status",
+        format!(
+            "Unpacked {} ({} subsystems detected)",
+            res.detected_version.as_deref().unwrap_or("Ambrosia"),
+            res.subsystems_detected.len()
+        ),
+    );
+    Ok(res)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -833,6 +921,7 @@ pub fn run() {
             cmd_inspect_esp,
             cmd_browse_drive,
             cmd_read_drive_file,
+            cmd_export_drive_file,
             cmd_edit_boot_config,
             cmd_repair_drive_efi,
             cmd_install_efi_to_esp,
@@ -841,10 +930,13 @@ pub fn run() {
             cmd_inspect_macho,
             cmd_sign_macho,
             cmd_unpack_im4p,
+            cmd_inspect_ambrosia,
             cmd_probe_vm_runtime,
             cmd_detect_native_vm_runtime,
             cmd_list_managed_vms,
             cmd_create_managed_vm,
+            cmd_update_vm_config,
+            cmd_inject_vm_gpu_kexts,
             cmd_start_managed_vm,
             cmd_stop_managed_vm,
             cmd_delete_managed_vm,
