@@ -1,3 +1,12 @@
+pub mod apfs;
+pub mod efi_manager;
+pub use apfs::{ApfsContainerListing, ApfsDirEntry, ApfsFilePreview, ApfsVolumeSummary};
+pub use efi_manager::{
+    browse_drive_filesystem, inspect_esp_filesystem, read_drive_file_preview,
+    update_esp_boot_config, BootConfigEditResult, BootConfigPatch, DriveBrowseResult,
+    EspBootConfigSummary,
+};
+
 use anyhow::{bail, Context, Result};
 use crc32fast::Hasher;
 use fatfs::{format_volume, FatType, FileSystem, FormatVolumeOptions, FsOptions};
@@ -93,7 +102,7 @@ fn classify_gpt_guid(guid: &str) -> (&'static str, bool, bool) {
     }
 }
 
-fn run_hidden_powershell(script: &str) -> Result<std::process::Output> {
+pub(crate) fn run_hidden_powershell(script: &str) -> Result<std::process::Output> {
     let mut cmd = Command::new("powershell");
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
         .stdin(std::process::Stdio::null());

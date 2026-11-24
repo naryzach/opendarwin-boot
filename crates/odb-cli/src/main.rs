@@ -69,6 +69,33 @@ enum Commands {
         #[arg(short, long)]
         device: String,
     },
+    /// Browse directories on a macOS APFS volume or FAT32 EFI partition (physical drive or .img)
+    BrowseDrive {
+        #[arg(short, long)]
+        device: String,
+        #[arg(short, long, default_value_t = 2)]
+        partition: u32,
+        #[arg(short, long, default_value_t = 0)]
+        volume: usize,
+        #[arg(long, default_value = "/")]
+        path: String,
+    },
+    /// Read a text/plist file preview from an APFS volume or FAT32 ESP
+    ReadDriveFile {
+        #[arg(short, long)]
+        device: String,
+        #[arg(short, long, default_value_t = 2)]
+        partition: u32,
+        #[arg(short, long, default_value_t = 0)]
+        volume: usize,
+        #[arg(long)]
+        path: String,
+    },
+    /// Inspect OpenCore config.plist, kexts, SSDTs, and drivers on a drive's EFI System Partition
+    InspectEsp {
+        #[arg(short, long)]
+        device: String,
+    },
     /// Non-destructively install or update OpenCore EFI on a non-system drive's EFI System Partition
     InstallEfi {
         #[arg(short, long)]
@@ -234,6 +261,28 @@ fn main() -> Result<()> {
         }
         Commands::InspectDrive { device } => {
             let res = odb_flash::inspect_macos_drive(&device)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::BrowseDrive {
+            device,
+            partition,
+            volume,
+            path,
+        } => {
+            let res = odb_flash::efi_manager::browse_drive_filesystem(&device, partition, volume, &path)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::ReadDriveFile {
+            device,
+            partition,
+            volume,
+            path,
+        } => {
+            let res = odb_flash::efi_manager::read_drive_file_preview(&device, partition, volume, &path)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::InspectEsp { device } => {
+            let res = odb_flash::efi_manager::inspect_esp_filesystem(&device)?;
             println!("{}", serde_json::to_string_pretty(&res)?);
         }
         Commands::InstallEfi { device, efi_dir } => {

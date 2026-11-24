@@ -1,3 +1,10 @@
+pub mod manager;
+pub use manager::{
+    auto_discover_and_import_vms, create_managed_vm, delete_managed_vm, detect_native_qemu_runtime,
+    load_vm_registry, read_vm_logs, save_vm_registry, start_managed_vm_gui, stop_managed_vm,
+    CreateVmRequest, ManagedVm, NativeVmRuntime, VmLogSnapshot,
+};
+
 use anyhow::{bail, Context, Result};
 use odb_kc::Im4pUnpackSummary;
 use odb_solver::BuildPlan;

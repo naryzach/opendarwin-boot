@@ -1,0 +1,790 @@
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NativeVmRuntime {
+    pub qemu_x86_exe: Option<String>,
+    pub qemu_arm64_exe: Option<String>,
+    pub qemu_img_exe: Option<String>,
+    pub has_reims_vgpu: bool,
+    pub reims_rom_path: Option<String>,
+    pub ambrosia_bin_path: Option<String>,
+    pub ovmf_code_path: Option<String>,
+    pub ovmf_vars_path: Option<String>,
+    pub default_accel_x86: String,
+    pub default_accel_arm64: String,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VmLogSnapshot {
+    pub vm_id: String,
+    pub running: bool,
+    pub serial_tail: Vec<String>,
+    pub stderr_tail: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManagedVm {
+    pub id: String,
+    pub name: String,
+    pub macos_version: String,
+    pub arch: String,        // "x86_64" | "arm64"
+    pub gpu_mode: String,    // "reims-vgpu" | "vmware-svga" | "headless"
+    pub cpu_cores: u32,
+    pub memory_mb: u32,
+    pub disk_gb: u32,
+    pub resolution: String,  // e.g. "1920x1080"
+    pub vm_dir: String,
+    pub disk_path: String,
+    pub aux_path: Option<String>,
+    pub boot_img_path: Option<String>,
+    pub config_cpio_path: Option<String>,
+    pub ecid: Option<String>,
+    pub ssh_port: u16,
+    pub pid: Option<u32>,
+    pub running: bool,
+    pub status_note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateVmRequest {
+    pub name: String,
+    pub macos_version: String,
+    pub arch: String,       // "auto" | "x86_64" | "arm64"
+    pub gpu_mode: String,   // "reims-vgpu" | "vmware-svga"
+    pub cpu_cores: u32,
+    pub memory_mb: u32,
+    pub disk_gb: u32,
+    pub resolution: String,
+    pub boot_img_path: Option<String>,
+    pub existing_disk_path: Option<String>,
+    pub existing_aux_path: Option<String>,
+    pub existing_cpio_path: Option<String>,
+    pub existing_ecid: Option<String>,
+}
+
+fn find_first_existing(candidates: &[PathBuf]) -> Option<String> {
+    candidates
+        .iter()
+        .find(|p| p.exists())
+        .map(|p| p.display().to_string())
+}
+
+fn user_profile_dir() -> PathBuf {
+    std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn local_app_data_dir() -> PathBuf {
+    std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| user_profile_dir().join(".local/share"))
+}
+
+pub fn detect_native_qemu_runtime(workspace_root: &Path) -> NativeVmRuntime {
+    let home = user_profile_dir();
+    let local_app = local_app_data_dir();
+    let x86_name = if cfg!(target_os = "windows") {
+        "qemu-system-x86_64.exe"
+    } else {
+        "qemu-system-x86_64"
+    };
+    let arm_name = if cfg!(target_os = "windows") {
+        "qemu-system-aarch64.exe"
+    } else {
+        "qemu-system-aarch64"
+    };
+    let img_name = if cfg!(target_os = "windows") {
+        "qemu-img.exe"
+    } else {
+        "qemu-img"
+    };
+
+    let reims_qemu_dirs = vec![
+        workspace_root.join("runtime/qemu/bin"),
+        workspace_root.join("runtime/qemu"),
+        local_app.join("reims-ctl/qemu/current/bin"),
+        home.join(".local/share/reims-ctl/qemu/current/bin"),
+        home.join("reims-vgpu/build/qemu"),
+        PathBuf::from(r"C:\Users\you\reims-vgpu\build\qemu"),
+        PathBuf::from("/opt/opendarwin-vmapple/bin"),
+        PathBuf::from(r"C:\Program Files\qemu"),
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+    ];
+
+    let x86_cands: Vec<PathBuf> = reims_qemu_dirs.iter().map(|d| d.join(x86_name)).collect();
+    let arm_cands: Vec<PathBuf> = reims_qemu_dirs.iter().map(|d| d.join(arm_name)).collect();
+    let img_cands: Vec<PathBuf> = reims_qemu_dirs.iter().map(|d| d.join(img_name)).collect();
+
+    let qemu_x86_exe = find_first_existing(&x86_cands);
+    let qemu_arm64_exe = find_first_existing(&arm_cands);
+    let qemu_img_exe = find_first_existing(&img_cands);
+
+    let helper_name = if cfg!(target_os = "windows") {
+        "reims-vgpu-compile.exe"
+    } else {
+        "reims-vgpu-compile"
+    };
+    let has_reims_vgpu = reims_qemu_dirs.iter().any(|d| d.join(helper_name).exists());
+
+    let reims_rom_path = find_first_existing(&[
+        workspace_root.join("runtime/ReimsGraphics.rom"),
+        home.join("reims-vgpu/firmware/prebuilt/ReimsGraphics.rom"),
+        PathBuf::from(r"C:\Users\you\reims-vgpu\firmware\prebuilt\ReimsGraphics.rom"),
+    ]);
+
+    let ambrosia_bin_path = find_first_existing(&[
+        workspace_root.join("runtime/ambrosia-0.1.3.bin"),
+        local_app.join("reims-ctl/ambrosia/ambrosia-0.1.3.bin"),
+        home.join(".local/share/reims-ctl/ambrosia/ambrosia-0.1.3.bin"),
+        PathBuf::from("/opt/opendarwin-vmapple/bin/ambrosia-0.1.3.bin"),
+    ]);
+
+    let mut ovmf_code_cands = vec![
+        workspace_root.join("runtime/edk2-x86_64-code.fd"),
+        PathBuf::from("/usr/share/OVMF/OVMF_CODE_4M.fd"),
+        PathBuf::from("/usr/share/OVMF/OVMF_CODE.fd"),
+        PathBuf::from("/usr/share/qemu/edk2-x86_64-code.fd"),
+    ];
+    let mut ovmf_vars_cands = vec![
+        workspace_root.join("runtime/edk2-i386-vars.fd"),
+        PathBuf::from("/usr/share/OVMF/OVMF_VARS_4M.fd"),
+        PathBuf::from("/usr/share/OVMF/OVMF_VARS.fd"),
+        PathBuf::from("/usr/share/qemu/edk2-i386-vars.fd"),
+    ];
+    for d in &reims_qemu_dirs {
+        if let Some(prefix) = d.parent() {
+            ovmf_code_cands.push(prefix.join("share/qemu/edk2-x86_64-code.fd"));
+            ovmf_code_cands.push(prefix.join("share/edk2-x86_64-code.fd"));
+            ovmf_vars_cands.push(prefix.join("share/qemu/edk2-i386-vars.fd"));
+            ovmf_vars_cands.push(prefix.join("share/edk2-i386-vars.fd"));
+        }
+        ovmf_code_cands.push(d.join("share/edk2-x86_64-code.fd"));
+        ovmf_vars_cands.push(d.join("share/edk2-i386-vars.fd"));
+    }
+    let ovmf_code_path = find_first_existing(&ovmf_code_cands);
+    let ovmf_vars_path = find_first_existing(&ovmf_vars_cands);
+
+    let default_accel_x86 = if cfg!(target_os = "windows") {
+        "whpx".to_string()
+    } else if cfg!(target_os = "macos") {
+        "hvf".to_string()
+    } else if Path::new("/dev/kvm").exists() {
+        "kvm".to_string()
+    } else {
+        "tcg".to_string()
+    };
+
+    let default_accel_arm64 = if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
+        "hvf,kernel-irqchip=on".to_string()
+    } else if cfg!(target_os = "linux") && cfg!(target_arch = "aarch64") && Path::new("/dev/kvm").exists() {
+        "kvm".to_string()
+    } else {
+        "tcg,thread=multi".to_string()
+    };
+
+    let mut notes = Vec::new();
+    if has_reims_vgpu {
+        notes.push("Native Vulkan Metal-accelerated virtual GPU (reims-vgpu) detected! VMs launch with native desktop GUI windows — no Linux required.".to_string());
+    } else if qemu_x86_exe.is_some() || qemu_arm64_exe.is_some() {
+        notes.push("Native QEMU detected. Build or install the reims-vgpu Vulkan QEMU bundle for hardware-accelerated Metal GUI windows.".to_string());
+    } else {
+        notes.push("No native QEMU binary found yet; Studio can use the bundled runtime once installed.".to_string());
+    }
+
+    NativeVmRuntime {
+        qemu_x86_exe,
+        qemu_arm64_exe,
+        qemu_img_exe,
+        has_reims_vgpu,
+        reims_rom_path,
+        ambrosia_bin_path,
+        ovmf_code_path,
+        ovmf_vars_path,
+        default_accel_x86,
+        default_accel_arm64,
+        notes,
+    }
+}
+
+fn registry_path(workspace_root: &Path) -> PathBuf {
+    workspace_root.join("vms").join("vms.json")
+}
+
+fn is_pid_alive(pid: u32) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {}", pid), "/NH"])
+            .stdin(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Path::new(&format!("/proc/{}", pid)).exists()
+    }
+}
+
+pub fn load_vm_registry(workspace_root: &Path) -> Result<Vec<ManagedVm>> {
+    let p = registry_path(workspace_root);
+    let mut vms: Vec<ManagedVm> = if p.exists() {
+        serde_json::from_str(&std::fs::read_to_string(&p)?).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    // Refresh live PID status
+    for vm in &mut vms {
+        if let Some(pid) = vm.pid {
+            let alive = is_pid_alive(pid);
+            vm.running = alive;
+            if !alive {
+                vm.pid = None;
+            }
+        } else {
+            vm.running = false;
+        }
+    }
+    Ok(vms)
+}
+
+pub fn save_vm_registry(workspace_root: &Path, vms: &[ManagedVm]) -> Result<()> {
+    let p = registry_path(workspace_root);
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&p, serde_json::to_string_pretty(vms)?)?;
+    Ok(())
+}
+
+pub fn create_managed_vm(workspace_root: &Path, req: &CreateVmRequest) -> Result<ManagedVm> {
+    let runtime = detect_native_qemu_runtime(workspace_root);
+    let slug: String = req
+        .name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    let id = if slug.is_empty() { "macos-vm".to_string() } else { slug };
+    let vm_dir = workspace_root.join("vms").join(&id);
+    std::fs::create_dir_all(&vm_dir)?;
+
+    let arch = if req.arch == "auto" {
+        if req.macos_version.contains("27") {
+            "arm64".to_string()
+        } else {
+            "x86_64".to_string()
+        }
+    } else {
+        req.arch.clone()
+    };
+
+    let disk_path = if let Some(ref existing) = req.existing_disk_path {
+        PathBuf::from(existing)
+    } else {
+        let p = if arch == "arm64" {
+            vm_dir.join("disk.img")
+        } else {
+            vm_dir.join("disk.qcow2")
+        };
+        if !p.exists() {
+            if let Some(ref qi) = runtime.qemu_img_exe {
+                let fmt = if arch == "arm64" { "raw" } else { "qcow2" };
+                let mut cmd = Command::new(qi);
+                cmd.args(["create", "-f", fmt, &p.display().to_string(), &format!("{}G", req.disk_gb.max(32))])
+                    .stdin(Stdio::null());
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000);
+                }
+                let out = cmd.output()?;
+                if !out.status.success() {
+                    bail!("qemu-img create failed: {}", String::from_utf8_lossy(&out.stderr));
+                }
+            } else {
+                // Pure-Rust sparse raw disk fallback if qemu-img isn't present yet
+                let f = std::fs::File::create(&p)?;
+                f.set_len(req.disk_gb.max(32) as u64 * 1024 * 1024 * 1024)?;
+            }
+        }
+        p
+    };
+
+    let mut vms = load_vm_registry(workspace_root)?;
+    let ssh_port = 10022 + (vms.len() as u16);
+
+    let status_note = if arch == "arm64" && req.existing_disk_path.is_none() {
+        "ARM64 VM disk created; restore a macOS 14–27 IPSW into this folder with reims-restore or import an existing disk.".to_string()
+    } else if arch == "x86_64" && req.boot_img_path.is_none() {
+        "x86_64 VM disk created; build your OpenCore + Recovery .img in Drive Manager or attach one to install macOS.".to_string()
+    } else {
+        "Ready to launch with native desktop GUI window.".to_string()
+    };
+
+    let vm = ManagedVm {
+        id: id.clone(),
+        name: req.name.clone(),
+        macos_version: req.macos_version.clone(),
+        arch,
+        gpu_mode: req.gpu_mode.clone(),
+        cpu_cores: req.cpu_cores.max(2),
+        memory_mb: req.memory_mb.max(4096),
+        disk_gb: req.disk_gb.max(32),
+        resolution: if req.resolution.trim().is_empty() {
+            "1920x1080".to_string()
+        } else {
+            req.resolution.clone()
+        },
+        vm_dir: vm_dir.display().to_string(),
+        disk_path: disk_path.display().to_string(),
+        aux_path: req.existing_aux_path.clone(),
+        boot_img_path: req.boot_img_path.clone(),
+        config_cpio_path: req.existing_cpio_path.clone(),
+        ecid: req.existing_ecid.clone().or_else(|| Some("0x4f44422700000001".to_string())),
+        ssh_port,
+        pid: None,
+        running: false,
+        status_note,
+    };
+
+    vms.retain(|x| x.id != vm.id);
+    vms.push(vm.clone());
+    save_vm_registry(workspace_root, &vms)?;
+    Ok(vm)
+}
+
+/// Launch a managed macOS VM natively with a desktop GUI window (no Linux / WSL required!).
+pub fn start_managed_vm_gui(workspace_root: &Path, vm_id: &str) -> Result<ManagedVm> {
+    let runtime = detect_native_qemu_runtime(workspace_root);
+    let mut vms = load_vm_registry(workspace_root)?;
+    let idx = vms
+        .iter()
+        .position(|v| v.id == vm_id)
+        .with_context(|| format!("VM '{}' not found", vm_id))?;
+
+    if vms[idx].running {
+        return Ok(vms[idx].clone());
+    }
+
+    let vm = vms[idx].clone();
+    let serial_log = PathBuf::from(&vm.vm_dir).join("serial.log");
+    let stderr_log = PathBuf::from(&vm.vm_dir).join("qemu-stderr.log");
+
+    let mut cmd = if vm.arch == "arm64" {
+        let qemu = runtime
+            .qemu_arm64_exe
+            .context("Native qemu-system-aarch64 (vmapple) not found. Finish installing the native QEMU runtime first.")?;
+        let ambrosia = runtime
+            .ambrosia_bin_path
+            .context("Ambrosia 0.1.3 firmware (ambrosia-0.1.3.bin) not found.")?;
+        let aux = vm
+            .aux_path
+            .as_deref()
+            .context("ARM64 VM requires aux.img.trimmed from IPSW restore.")?;
+        let ecid = vm.ecid.as_deref().unwrap_or("0x4f44422700000001");
+
+        let mut c = Command::new(&qemu);
+        // Ensure QEMU finds sibling CLANG64 DLLs and reims-vgpu-compile.exe
+        if let Some(parent) = Path::new(&qemu).parent() {
+            let old_path = std::env::var("PATH").unwrap_or_default();
+            let sep = if cfg!(target_os = "windows") { ";" } else { ":" };
+            c.env("PATH", format!("{}{}{}", parent.display(), sep, old_path));
+        }
+
+        let mem_obj = if cfg!(target_os = "windows") {
+            format!("memory-backend-ram,id=ram0,size={}M,share=on", vm.memory_mb)
+        } else {
+            format!("memory-backend-memfd,id=ram0,size={}M,share=on", vm.memory_mb)
+        };
+
+        c.args([
+            "-accel",
+            &runtime.default_accel_arm64,
+            "-M",
+            &format!("vmapple,uuid={},memory-backend=ram0", ecid),
+            "-object",
+            &mem_obj,
+            "-m",
+            &format!("{}M", vm.memory_mb),
+            "-smp",
+            &vm.cpu_cores.to_string(),
+            "-bios",
+            &ambrosia,
+            "-drive",
+            &format!("file={},if=pflash,format=raw", aux),
+            "-drive",
+            &format!("file={},if=pflash,format=raw", vm.disk_path),
+            "-drive",
+            &format!("file={},if=none,id=aux,format=raw", aux),
+            "-drive",
+            &format!("file={},if=none,id=root,format=raw", vm.disk_path),
+            "-device",
+            "vmapple-virtio-blk-pci,variant=aux,drive=aux",
+            "-device",
+            "vmapple-virtio-blk-pci,variant=root,drive=root",
+            "-netdev",
+            &format!("user,id=net0,ipv6=off,hostfwd=tcp:127.0.0.1:{}-:22", vm.ssh_port),
+            "-device",
+            "virtio-net-pci,netdev=net0,romfile=",
+            "-serial",
+            &format!("file:{}", serial_log.display()),
+        ]);
+
+        if let Some(ref cpio) = vm.config_cpio_path {
+            if Path::new(cpio).exists() {
+                c.args([
+                    "-device",
+                    &format!("loader,file={},addr=0x120000000,force-raw=on", cpio),
+                ]);
+            }
+        }
+
+        if vm.gpu_mode == "reims-vgpu" && runtime.has_reims_vgpu {
+            c.args([
+                "-device",
+                &format!("reims-graphics-pci,id=gfx,resolution={}", vm.resolution),
+                "-display",
+                "none", // reims-vgpu opens its own native SDL3/Vulkan Metal GUI window!
+            ]);
+        } else {
+            c.args(["-display", "gtk"]);
+        }
+        c
+    } else {
+        let qemu = runtime
+            .qemu_x86_exe
+            .context("Native qemu-system-x86_64 not found. Install the native QEMU runtime first.")?;
+        let mut c = Command::new(&qemu);
+        if let Some(parent) = Path::new(&qemu).parent() {
+            let old_path = std::env::var("PATH").unwrap_or_default();
+            let sep = if cfg!(target_os = "windows") { ";" } else { ":" };
+            c.env("PATH", format!("{}{}{}", parent.display(), sep, old_path));
+        }
+
+        let mem_obj = if cfg!(target_os = "windows") {
+            format!("memory-backend-ram,id=ram0,size={}M,share=on", vm.memory_mb)
+        } else {
+            format!("memory-backend-memfd,id=ram0,size={}M,share=on", vm.memory_mb)
+        };
+
+        c.args([
+            "-accel",
+            &runtime.default_accel_x86,
+            "-accel",
+            "tcg,thread=multi",
+            "-machine",
+            "q35,memory-backend=ram0",
+            "-object",
+            &mem_obj,
+            "-m",
+            &format!("{}M", vm.memory_mb),
+            "-smp",
+            &format!("cores={},threads=1,sockets=1", vm.cpu_cores),
+            "-cpu",
+            "Skylake-Client-noTSX-IBRS,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on",
+            "-device",
+            "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc",
+            "-smbios",
+            "type=2",
+        ]);
+
+        if let Some(ref ovmf_code) = runtime.ovmf_code_path {
+            c.args([
+                "-drive",
+                &format!("if=pflash,format=raw,readonly=on,file={}", ovmf_code),
+            ]);
+            let vars_dst = PathBuf::from(&vm.vm_dir).join("OVMF_VARS.fd");
+            if !vars_dst.exists() {
+                if let Some(ref vars_src) = runtime.ovmf_vars_path {
+                    let _ = std::fs::copy(vars_src, &vars_dst);
+                }
+            }
+            if vars_dst.exists() {
+                c.args([
+                    "-drive",
+                    &format!("if=pflash,format=raw,file={}", vars_dst.display()),
+                ]);
+            }
+        }
+
+        c.args([
+            "-device",
+            "ich9-ahci,id=sata",
+            "-drive",
+            &format!(
+                "id=MacHDD,if=none,format={},file={}",
+                if vm.disk_path.ends_with(".qcow2") { "qcow2" } else { "raw" },
+                vm.disk_path
+            ),
+            "-device",
+            "ide-hd,bus=sata.2,drive=MacHDD",
+            "-netdev",
+            &format!("user,id=net0,hostfwd=tcp:127.0.0.1:{}-:22", vm.ssh_port),
+            "-device",
+            "virtio-net-pci,netdev=net0",
+            "-device",
+            "qemu-xhci",
+            "-device",
+            "usb-kbd",
+            "-device",
+            "usb-tablet",
+            "-serial",
+            &format!("file:{}", serial_log.display()),
+        ]);
+
+        if let Some(ref boot_img) = vm.boot_img_path {
+            if Path::new(boot_img).exists() {
+                c.args([
+                    "-drive",
+                    &format!("id=OpenCoreBoot,if=none,format=raw,file={}", boot_img),
+                    "-device",
+                    "ide-hd,bus=sata.0,drive=OpenCoreBoot",
+                ]);
+            }
+        }
+
+        if vm.gpu_mode == "reims-vgpu" && runtime.has_reims_vgpu {
+            let rom_arg = runtime
+                .reims_rom_path
+                .as_deref()
+                .map(|r| format!(",romfile={}", r))
+                .unwrap_or_default();
+            c.args([
+                "-device",
+                &format!("reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,resolution={}{}", vm.resolution, rom_arg),
+                "-display",
+                "none",
+            ]);
+        } else {
+            c.args(["-device", "vmware-svga,vgamem_mb=128", "-display", "gtk"]);
+        }
+        c
+    };
+
+    let err_file = std::fs::File::create(&stderr_log)?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(err_file));
+
+    let child = cmd.spawn().context("Failed to spawn native QEMU VM process")?;
+    let pid = child.id();
+    vms[idx].pid = Some(pid);
+    vms[idx].running = true;
+    vms[idx].status_note = format!(
+        "Running natively (PID {}, GUI mode={}, SSH localhost:{})",
+        pid, vm.gpu_mode, vm.ssh_port
+    );
+    save_vm_registry(workspace_root, &vms)?;
+    Ok(vms[idx].clone())
+}
+
+pub fn stop_managed_vm(workspace_root: &Path, vm_id: &str) -> Result<ManagedVm> {
+    let mut vms = load_vm_registry(workspace_root)?;
+    let idx = vms
+        .iter()
+        .position(|v| v.id == vm_id)
+        .with_context(|| format!("VM '{}' not found", vm_id))?;
+
+    if let Some(pid) = vms[idx].pid {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/F"])
+                .stdin(Stdio::null())
+                .creation_flags(0x0800_0000)
+                .output();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).output();
+        }
+    }
+
+    vms[idx].pid = None;
+    vms[idx].running = false;
+    vms[idx].status_note = "Stopped.".to_string();
+    save_vm_registry(workspace_root, &vms)?;
+    Ok(vms[idx].clone())
+}
+
+pub fn delete_managed_vm(workspace_root: &Path, vm_id: &str, delete_files: bool) -> Result<()> {
+    let mut vms = load_vm_registry(workspace_root)?;
+    if let Some(pos) = vms.iter().position(|v| v.id == vm_id) {
+        if vms[pos].running {
+            let _ = stop_managed_vm(workspace_root, vm_id);
+        }
+        let dir = PathBuf::from(&vms[pos].vm_dir);
+        vms.remove(pos);
+        save_vm_registry(workspace_root, &vms)?;
+        if delete_files && dir.exists() && dir.starts_with(workspace_root.join("vms")) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+    Ok(())
+}
+
+/// Auto-discover any pre-staged VMs in `<workspace_root>/vms/` (such as `macos27-goldengate`)
+/// and register them into `vms.json` if not already tracked.
+pub fn auto_discover_and_import_vms(workspace_root: &Path) -> Result<Vec<ManagedVm>> {
+    let mut vms = load_vm_registry(workspace_root)?;
+    let vms_dir = workspace_root.join("vms");
+    if let Ok(entries) = std::fs::read_dir(&vms_dir) {
+        let mut changed = false;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let id = entry.file_name().to_string_lossy().to_string();
+            if vms.iter().any(|v| v.id == id) {
+                continue;
+            }
+            let disk = path.join("disk.img");
+            let aux = path.join("aux.img.trimmed");
+            if disk.exists() && aux.exists() {
+                let cpio = if path.join("config-gui.cpio").exists() {
+                    Some(path.join("config-gui.cpio").display().to_string())
+                } else if path.join("config.cpio").exists() {
+                    Some(path.join("config.cpio").display().to_string())
+                } else {
+                    None
+                };
+                let ecid = std::fs::read_to_string(path.join("ecid"))
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| Some("0x4f44422700000001".to_string()));
+                let ssh_port = 10022 + (vms.len() as u16);
+                let display_name = if id.contains("27") || id.contains("golden") {
+                    "macOS 27.2.1 Golden Gate (ARM64 Vulkan GUI)".to_string()
+                } else {
+                    id.clone()
+                };
+                vms.push(ManagedVm {
+                    id: id.clone(),
+                    name: display_name,
+                    macos_version: if id.contains("27") {
+                        "goldengate-27".to_string()
+                    } else {
+                        "tahoe-26".to_string()
+                    },
+                    arch: "arm64".to_string(),
+                    gpu_mode: "reims-vgpu".to_string(),
+                    cpu_cores: 4,
+                    memory_mb: 6144,
+                    disk_gb: 64,
+                    resolution: "1920x1080".to_string(),
+                    vm_dir: path.display().to_string(),
+                    disk_path: disk.display().to_string(),
+                    aux_path: Some(aux.display().to_string()),
+                    boot_img_path: None,
+                    config_cpio_path: cpio,
+                    ecid,
+                    ssh_port,
+                    pid: None,
+                    running: false,
+                    status_note: "Imported restored ARM64 VM (ready for native Vulkan Metal GUI launch).".to_string(),
+                });
+                changed = true;
+            }
+        }
+        if changed {
+            save_vm_registry(workspace_root, &vms)?;
+        }
+    }
+    Ok(vms)
+}
+
+fn read_tail_lines(path: &Path, max_lines: usize) -> Vec<String> {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let clean: String = bytes
+                .iter()
+                .filter_map(|&b| {
+                    if b == b'\n' || b == b'\t' || (0x20..=0x7E).contains(&b) {
+                        Some(b as char)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let lines: Vec<String> = clean.lines().map(|l| l.to_string()).collect();
+            let start = lines.len().saturating_sub(max_lines);
+            lines[start..].to_vec()
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+pub fn read_vm_logs(workspace_root: &Path, vm_id: &str) -> Result<VmLogSnapshot> {
+    let vms = load_vm_registry(workspace_root)?;
+    let vm = vms
+        .iter()
+        .find(|v| v.id == vm_id)
+        .with_context(|| format!("VM '{}' not found", vm_id))?;
+    let dir = PathBuf::from(&vm.vm_dir);
+    Ok(VmLogSnapshot {
+        vm_id: vm.id.clone(),
+        running: vm.running,
+        serial_tail: read_tail_lines(&dir.join("serial.log"), 60),
+        stderr_tail: read_tail_lines(&dir.join("qemu-stderr.log"), 40),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_managed_vm_registry_roundtrip_and_auto_import() {
+        let tmp = std::env::temp_dir().join("odb_vm_manager_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("vms/macos27-demo")).unwrap();
+        std::fs::write(tmp.join("vms/macos27-demo/disk.img"), b"disk").unwrap();
+        std::fs::write(tmp.join("vms/macos27-demo/aux.img.trimmed"), b"aux").unwrap();
+        std::fs::write(tmp.join("vms/macos27-demo/ecid"), b"0x4f44422700000001\n").unwrap();
+
+        let discovered = auto_discover_and_import_vms(&tmp).unwrap();
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].id, "macos27-demo");
+        assert_eq!(discovered[0].arch, "arm64");
+        assert_eq!(discovered[0].gpu_mode, "reims-vgpu");
+
+        let created = create_managed_vm(
+            &tmp,
+            &CreateVmRequest {
+                name: "Sonoma Test".to_string(),
+                macos_version: "sonoma-14".to_string(),
+                arch: "auto".to_string(),
+                gpu_mode: "reims-vgpu".to_string(),
+                cpu_cores: 4,
+                memory_mb: 8192,
+                disk_gb: 32,
+                resolution: "1920x1080".to_string(),
+                boot_img_path: None,
+                existing_disk_path: Some(tmp.join("vms/macos27-demo/disk.img").display().to_string()),
+                existing_aux_path: None,
+                existing_cpio_path: None,
+                existing_ecid: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(created.arch, "x86_64");
+        assert_eq!(load_vm_registry(&tmp).unwrap().len(), 2);
+
+        delete_managed_vm(&tmp, &created.id, false).unwrap();
+        assert_eq!(load_vm_registry(&tmp).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

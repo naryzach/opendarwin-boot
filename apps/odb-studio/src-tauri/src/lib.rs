@@ -1,14 +1,16 @@
 use odb_fetch::{DownloadSummary, MacRecoveryBoard, RECOVERY_CATALOG};
 use odb_flash::{
-    EspInstallSummary, FlashSummary, ImageBuildSummary, MacDriveInspectSummary, TargetDriveInfo,
+    ApfsFilePreview, BootConfigEditResult, BootConfigPatch, DriveBrowseResult,
+    EspBootConfigSummary, EspInstallSummary, FlashSummary, ImageBuildSummary,
+    MacDriveInspectSummary, TargetDriveInfo,
 };
 use odb_kc::{AdHocSignSummary, Im4pUnpackSummary, MachOInspectResult};
 use odb_probe::{FirmwareDumpSummary, HardwareProfile};
 use odb_solver::BuildPlan;
 use odb_synth::SynthSummary;
 use odb_vm::{
-    MacOS27ExtractSummary, MacOS27FirmwareCatalogEntry, MacOS27VmStatus, VmExportRequest,
-    VmExportSummary, VmRuntimeProbe,
+    CreateVmRequest, MacOS27ExtractSummary, MacOS27FirmwareCatalogEntry, MacOS27VmStatus,
+    ManagedVm, NativeVmRuntime, VmExportRequest, VmExportSummary, VmLogSnapshot, VmRuntimeProbe,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -549,11 +551,277 @@ async fn cmd_macos27_vm_status(
         .map_err(|e| format!("Task join error: {}", e))
 }
 
+#[tauri::command]
+async fn cmd_relaunch_as_admin(app: AppHandle) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let ps_cmd = format!(
+            "Start-Process -FilePath '{}' -Verb RunAs",
+            exe.display().to_string().replace('\'', "''")
+        );
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
+            .creation_flags(0x0800_0000)
+            .status()
+            .map_err(|e| format!("Failed to trigger UAC elevation: {}", e))?;
+        if status.success() {
+            app.exit(0);
+            Ok("Relaunching OpenDarwinBoot Studio as Administrator...".to_string())
+        } else {
+            Err("UAC elevation was cancelled or denied.".to_string())
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Err("Use sudo or pkexec on Linux/macOS to run with elevated raw disk permissions.".to_string())
+    }
+}
+
+#[tauri::command]
+async fn cmd_inspect_esp(
+    app: AppHandle,
+    device_path: String,
+) -> Result<EspBootConfigSummary, String> {
+    let _ = app.emit("odb-status", format!("Reading OpenCore ESP config on {}...", device_path));
+    let dev = device_path.clone();
+    tauri::async_runtime::spawn_blocking(move || odb_flash::inspect_esp_filesystem(&dev))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cmd_browse_drive(
+    app: AppHandle,
+    device_path: String,
+    partition_number: u32,
+    volume_index: Option<usize>,
+    path: String,
+) -> Result<DriveBrowseResult, String> {
+    let vol = volume_index.unwrap_or(0);
+    let _ = app.emit(
+        "odb-status",
+        format!("Browsing {} Partition {} ({})...", device_path, partition_number, path),
+    );
+    tauri::async_runtime::spawn_blocking(move || {
+        odb_flash::browse_drive_filesystem(&device_path, partition_number, vol, &path)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cmd_read_drive_file(
+    device_path: String,
+    partition_number: u32,
+    volume_index: Option<usize>,
+    file_path: String,
+) -> Result<ApfsFilePreview, String> {
+    let vol = volume_index.unwrap_or(0);
+    tauri::async_runtime::spawn_blocking(move || {
+        odb_flash::read_drive_file_preview(&device_path, partition_number, vol, &file_path)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cmd_edit_boot_config(
+    app: AppHandle,
+    device_path: String,
+    boot_args: Option<String>,
+    smbios_model: Option<String>,
+    secure_boot_model: Option<String>,
+    csr_active_config_b64: Option<String>,
+) -> Result<BootConfigEditResult, String> {
+    let patch = BootConfigPatch {
+        boot_args: boot_args.filter(|s| !s.trim().is_empty()),
+        smbios_model: smbios_model.filter(|s| !s.trim().is_empty()),
+        secure_boot_model: secure_boot_model.filter(|s| !s.trim().is_empty()),
+        csr_active_config_b64: csr_active_config_b64.filter(|s| !s.trim().is_empty()),
+    };
+    let _ = app.emit(
+        "odb-status",
+        format!("Backing up & updating OpenCore config.plist on {}...", device_path),
+    );
+    let dev = device_path.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        odb_flash::update_esp_boot_config(&dev, &patch)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "odb-status",
+        format!(
+            "Updated {} field(s) on {} (backup: {})",
+            res.updated_fields.len(),
+            res.device_path,
+            res.backup_path
+        ),
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+async fn cmd_repair_drive_efi(
+    app: AppHandle,
+    device_path: String,
+    target_macos: String,
+) -> Result<EspInstallSummary, String> {
+    let ws = default_workspace_root(&app);
+    let efi_out = ws.join("studio_efi");
+    let cache_dir = ws.join("cache");
+    let cat = ensure_catalog_file(&app, None);
+    let _ = app.emit(
+        "odb-status",
+        format!(
+            "Synthesizing hardware-matched OpenCore EFI for {} and repairing {} ESP...",
+            target_macos, device_path
+        ),
+    );
+    let app_clone = app.clone();
+    let dev = device_path.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let prof = odb_probe::probe_host()?;
+        let fw_dir = efi_out.join("firmware_tables");
+        let detected_lpc = odb_probe::dump_firmware_tables(&fw_dir)
+            .ok()
+            .and_then(|s| s.dsdt_detected_lpc_scope);
+        let plan = odb_solver::solve_build_plan(&prof, cat.as_deref(), &target_macos)?;
+        let _ = app_clone.emit(
+            "odb-status",
+            format!("Synthesized {} plan ({}); validating & installing to ESP...", plan.target_macos, plan.recommended_smbios),
+        );
+        odb_synth::synthesize_efi_bundle(&plan, detected_lpc.as_deref(), &efi_out, Some(&cache_dir))?;
+        odb_flash::install_efi_to_esp(&dev, &efi_out)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "odb-status",
+        format!(
+            "Repaired/updated OpenCore EFI on {} ({} files installed, backup preserved)",
+            res.device_path, res.files_copied
+        ),
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+async fn cmd_detect_native_vm_runtime(app: AppHandle) -> Result<NativeVmRuntime, String> {
+    let ws = default_workspace_root(&app);
+    tauri::async_runtime::spawn_blocking(move || odb_vm::detect_native_qemu_runtime(&ws))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))
+}
+
+#[tauri::command]
+async fn cmd_list_managed_vms(app: AppHandle) -> Result<Vec<ManagedVm>, String> {
+    let ws = default_workspace_root(&app);
+    tauri::async_runtime::spawn_blocking(move || odb_vm::auto_discover_and_import_vms(&ws))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cmd_create_managed_vm(
+    app: AppHandle,
+    mut req: CreateVmRequest,
+) -> Result<ManagedVm, String> {
+    let ws = default_workspace_root(&app);
+    if req.boot_img_path.is_none() {
+        let studio_img = ws.join("studio_opendarwin.img");
+        if studio_img.exists() {
+            req.boot_img_path = Some(studio_img.display().to_string());
+        }
+    }
+    let _ = app.emit(
+        "odb-status",
+        format!("Creating managed macOS VM '{}' ({})...", req.name, req.macos_version),
+    );
+    let res = tauri::async_runtime::spawn_blocking(move || odb_vm::create_managed_vm(&ws, &req))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "odb-status",
+        format!("Created VM '{}' ({} / {})", res.name, res.arch, res.gpu_mode),
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+async fn cmd_start_managed_vm(app: AppHandle, vm_id: String) -> Result<ManagedVm, String> {
+    let ws = default_workspace_root(&app);
+    let _ = app.emit(
+        "odb-status",
+        format!("Launching native desktop GUI VM '{}'...", vm_id),
+    );
+    let id = vm_id.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || odb_vm::start_managed_vm_gui(&ws, &id))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "odb-status",
+        format!("VM '{}' running natively ({})", res.name, res.status_note),
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+async fn cmd_stop_managed_vm(app: AppHandle, vm_id: String) -> Result<ManagedVm, String> {
+    let ws = default_workspace_root(&app);
+    let id = vm_id.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || odb_vm::stop_managed_vm(&ws, &id))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("odb-status", format!("Stopped VM '{}'", res.name));
+    Ok(res)
+}
+
+#[tauri::command]
+async fn cmd_delete_managed_vm(
+    app: AppHandle,
+    vm_id: String,
+    delete_files: bool,
+) -> Result<(), String> {
+    let ws = default_workspace_root(&app);
+    let id = vm_id.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        odb_vm::delete_managed_vm(&ws, &id, delete_files)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit("odb-status", format!("Deleted VM '{}'", vm_id));
+    Ok(())
+}
+
+#[tauri::command]
+async fn cmd_read_vm_logs(app: AppHandle, vm_id: String) -> Result<VmLogSnapshot, String> {
+    let ws = default_workspace_root(&app);
+    tauri::async_runtime::spawn_blocking(move || odb_vm::read_vm_logs(&ws, &vm_id))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             cmd_get_workspace_info,
+            cmd_relaunch_as_admin,
             cmd_probe_host,
             cmd_dump_firmware,
             cmd_solve_plan,
@@ -562,6 +830,11 @@ pub fn run() {
             cmd_fetch_recovery,
             cmd_list_drives,
             cmd_inspect_macos_drive,
+            cmd_inspect_esp,
+            cmd_browse_drive,
+            cmd_read_drive_file,
+            cmd_edit_boot_config,
+            cmd_repair_drive_efi,
             cmd_install_efi_to_esp,
             cmd_build_image,
             cmd_flash_usb,
@@ -569,6 +842,13 @@ pub fn run() {
             cmd_sign_macho,
             cmd_unpack_im4p,
             cmd_probe_vm_runtime,
+            cmd_detect_native_vm_runtime,
+            cmd_list_managed_vms,
+            cmd_create_managed_vm,
+            cmd_start_managed_vm,
+            cmd_stop_managed_vm,
+            cmd_delete_managed_vm,
+            cmd_read_vm_logs,
             cmd_macos27_catalog,
             cmd_export_vm_bundle,
             cmd_analyze_macos27,
