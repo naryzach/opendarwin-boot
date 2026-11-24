@@ -1,5 +1,5 @@
 {
-  "last_updated": "2026-11-17",
+  "last_updated": "2026-11-24",
   "active_milestone": "M4.2 (Proxmox Monterey PoC), M1.1-M1.2 (odb-probe/fetch) & M2.1 (NVDATuring.kext)",
   "pillars": [
     {
@@ -846,7 +846,7 @@
       "milestone": "M4.2",
       "pillar": "L4",
       "title": "1-Click VM appliance exporter (`odb-cli vm-export --proxmox / --qemu / --wsl2`)",
-      "status": "todo",
+      "status": "done",
       "weeks": "Weeks 8-12",
       "target_date": "2027-02-09",
       "depends_on": [
@@ -855,7 +855,7 @@
       ],
       "kickoff": "Port `provision-monterey-vm.sh` and `pve-vfio-toggle.sh` into `crates/odb-vm` with automatic Proxmox storage/CPU detection",
       "hurdles": [],
-      "note": ""
+      "note": "Implemented crates/odb-vm with WSL2 KVM x86_64, Proxmox VE VFIO, and macOS 27 Golden Gate ARM64 vmapple research exporters plus remote HTTP-Range IPSW extraction and Studio VM tab."
     },
     {
       "id": "S4.3.1",
@@ -1080,6 +1080,13 @@
         "`S1.2.2` marked `in_progress`: Added XAR (.pkg) header/TOC parser and PBZX chunk stream inspector to crates/odb-fetch with unit tests",
         "`S3.2.2` marked `in_progress`: Implemented thin 64-bit Mach-O SHA-256 ad-hoc LC_CODE_SIGNATURE (CS_CodeDirectory v20400) signer in crates/odb-kc; verified on NVDAStartupWeb",
         "`S1.4.2` marked `done`: Built and published OpenDarwinBoot Studio v0.1.0 across Windows (NSIS installer & portable zip), macOS (.dmg & .app.tar.gz), and Linux (.deb & portable tar.gz) via Forgejo Actions release pipeline."
+      ]
+    },
+    {
+      "date": "2026-11-24",
+      "title": "Task Progress Update",
+      "items": [
+        "`S4.2.3` marked `done`: Implemented crates/odb-vm with WSL2 KVM x86_64, Proxmox VE VFIO, and macOS 27 Golden Gate ARM64 vmapple research exporters plus remote HTTP-Range IPSW extraction and Studio VM tab."
       ]
     }
   ]

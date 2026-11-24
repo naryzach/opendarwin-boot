@@ -106,9 +106,15 @@ $pci = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*'
 } | ConvertTo-Json -Depth 4 -Compress
 "#;
 
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
-        .output()?;
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
+        .stdin(std::process::Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output()?;
 
     let raw: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
 

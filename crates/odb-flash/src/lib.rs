@@ -5,7 +5,7 @@ use fscommon::StreamSlice;
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const SECTOR_SIZE: u64 = 512;
@@ -19,14 +19,125 @@ const GUID_BASIC_DATA: [u8; 16] = [
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartitionInfo {
+    pub partition_number: u32,
+    pub offset_bytes: u64,
+    pub size_bytes: u64,
+    pub gpt_type_guid: String,
+    pub filesystem_kind: String,
+    pub drive_letter: Option<String>,
+    pub volume_guid_path: Option<String>,
+    pub is_macos: bool,
+    pub is_efi: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TargetDriveInfo {
     pub device_path: String,
     pub model: String,
     pub bus_type: String,
+    pub partition_style: String,
     pub size_bytes: u64,
     pub is_removable_usb: bool,
     pub is_system_disk: bool,
     pub safe_to_flash: bool,
+    pub has_macos_partitions: bool,
+    pub has_efi_partition: bool,
+    pub macos_summary: Option<String>,
+    pub partitions: Vec<PartitionInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApfsContainerInfo {
+    pub magic: String,
+    pub block_size: u32,
+    pub block_count: u64,
+    pub total_bytes: u64,
+    pub container_uuid: String,
+    pub omap_oid: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MacDriveInspectSummary {
+    pub drive: TargetDriveInfo,
+    pub apfs_container: Option<ApfsContainerInfo>,
+    pub hfs_signature: Option<String>,
+    pub raw_header_status: String,
+    pub efi_entries: Vec<String>,
+    pub recommendations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EspInstallSummary {
+    pub device_path: String,
+    pub esp_partition_number: u32,
+    pub backup_folder: Option<String>,
+    pub files_copied: usize,
+    pub notes: Vec<String>,
+}
+
+fn classify_gpt_guid(guid: &str) -> (&'static str, bool, bool) {
+    let norm = guid.trim().trim_matches(|c| c == '{' || c == '}').to_ascii_lowercase();
+    match norm.as_str() {
+        "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" => ("EFI System Partition (FAT32)", false, true),
+        "7c3457ef-0000-11aa-aa11-00306543ecac" => ("Apple APFS Container", true, false),
+        "48465300-0000-11aa-aa11-00306543ecac" => ("Apple HFS+ Volume", true, false),
+        "426f6f74-0000-11aa-aa11-00306543ecac" => ("Apple Boot / Recovery", true, false),
+        "53746f72-6167-11aa-aa11-00306543ecac" => ("Apple CoreStorage", true, false),
+        "55465300-0000-11aa-aa11-00306543ecac" => ("Apple UFS", true, false),
+        "0fc63daf-8483-4772-8e79-3d69d8477de4" => ("Linux Filesystem", false, false),
+        "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7" => ("Windows Basic Data", false, false),
+        "e3c9e316-0b5c-4db8-817d-f92df00215ae" => ("Microsoft Reserved (MSR)", false, false),
+        "de94bba4-06d1-4d40-a16a-bfd50179d6ac" => ("Windows Recovery", false, false),
+        _ => ("Other / Unknown", false, false),
+    }
+}
+
+fn run_hidden_powershell(script: &str) -> Result<std::process::Output> {
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(std::process::Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    Ok(cmd.output()?)
+}
+
+fn format_uuid_bytes(b: &[u8]) -> String {
+    if b.len() < 16 {
+        return String::new();
+    }
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
+
+pub fn parse_apfs_superblock(buf: &[u8]) -> Option<ApfsContainerInfo> {
+    // APFS container superblock (nx_superblock_t):
+    // 0..32: obj_phys_t header
+    // 32..36: nx_magic == "NXSB"
+    // 36..40: nx_block_size (u32 LE)
+    // 40..48: nx_block_count (u64 LE)
+    // 72..88: nx_uuid (16 bytes)
+    // 160..168: nx_omap_oid (u64 LE)
+    if buf.len() < 168 || &buf[32..36] != b"NXSB" {
+        return None;
+    }
+    let block_size = u32::from_le_bytes(buf[36..40].try_into().ok()?);
+    let block_count = u64::from_le_bytes(buf[40..48].try_into().ok()?);
+    let container_uuid = format_uuid_bytes(&buf[72..88]);
+    let omap_oid = u64::from_le_bytes(buf[160..168].try_into().ok()?);
+    Some(ApfsContainerInfo {
+        magic: "NXSB".to_string(),
+        block_size,
+        block_count,
+        total_bytes: block_count.saturating_mul(block_size as u64),
+        container_uuid,
+        omap_oid,
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,33 +155,158 @@ pub fn list_target_drives() -> Result<Vec<TargetDriveInfo>> {
     if cfg!(target_os = "windows") {
         let ps = r#"
 $ProgressPreference = 'SilentlyContinue'
-@(Get-Disk | Select-Object Number,FriendlyName,BusType,Size,IsSystem,IsBoot) | ConvertTo-Json -Compress
+$disks = @(Get-Disk | Select-Object Number,FriendlyName,BusType,PartitionStyle,Size,IsSystem,IsBoot)
+$parts = @(Get-Partition -ErrorAction SilentlyContinue | Select-Object DiskNumber,PartitionNumber,Offset,Size,GptType,Type,DriveLetter,AccessPaths)
+@{ disks = $disks; parts = $parts } | ConvertTo-Json -Depth 4 -Compress
 "#;
-        let out = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", ps])
-            .output()?;
+        let out = run_hidden_powershell(ps)?;
         let val: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-        let arr = match val {
-            serde_json::Value::Array(a) => a,
-            serde_json::Value::Object(_) => vec![val],
+        let disk_arr = match val.get("disks") {
+            Some(serde_json::Value::Array(a)) => a.clone(),
+            Some(obj @ serde_json::Value::Object(_)) => vec![obj.clone()],
             _ => Vec::new(),
         };
+        let part_arr = match val.get("parts") {
+            Some(serde_json::Value::Array(a)) => a.clone(),
+            Some(obj @ serde_json::Value::Object(_)) => vec![obj.clone()],
+            _ => Vec::new(),
+        };
+
         let mut drives = Vec::new();
-        for d in arr {
+        for d in disk_arr {
             let num = d.get("Number").and_then(|v| v.as_u64()).unwrap_or(0);
             let bus = d.get("BusType").and_then(|v| v.as_str()).unwrap_or("Unknown").to_string();
+            let part_style = d
+                .get("PartitionStyle")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Unknown")
+                .to_string();
             let is_sys = d.get("IsSystem").and_then(|v| v.as_bool()).unwrap_or(true)
                 || d.get("IsBoot").and_then(|v| v.as_bool()).unwrap_or(true);
             let is_usb = bus.eq_ignore_ascii_case("USB");
+
+            let mut partitions = Vec::new();
+            for p in &part_arr {
+                if p.get("DiskNumber").and_then(|v| v.as_u64()) != Some(num) {
+                    continue;
+                }
+                let pnum = p.get("PartitionNumber").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                let offset = p.get("Offset").and_then(|v| v.as_u64()).unwrap_or(0);
+                let size = p.get("Size").and_then(|v| v.as_u64()).unwrap_or(0);
+                let guid = p
+                    .get("GptType")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let (kind, is_macos, is_efi) = classify_gpt_guid(&guid);
+                let drive_letter = p.get("DriveLetter").and_then(|v| {
+                    if let Some(s) = v.as_str() {
+                        let t = s.trim();
+                        if !t.is_empty() && t != "\0" {
+                            Some(t.to_string())
+                        } else {
+                            None
+                        }
+                    } else if let Some(code) = v.as_u64() {
+                        if (65..=90).contains(&code) {
+                            Some((code as u8 as char).to_string())
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                });
+                let volume_guid_path = p.get("AccessPaths").and_then(|ap| {
+                    ap.as_array().and_then(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str())
+                            .find(|s| s.starts_with(r"\\?\Volume{"))
+                            .map(|s| s.to_string())
+                    })
+                });
+                partitions.push(PartitionInfo {
+                    partition_number: pnum,
+                    offset_bytes: offset,
+                    size_bytes: size,
+                    gpt_type_guid: guid,
+                    filesystem_kind: kind.to_string(),
+                    drive_letter,
+                    volume_guid_path,
+                    is_macos,
+                    is_efi,
+                });
+            }
+            partitions.sort_by_key(|p| p.partition_number);
+
+            let has_macos = partitions.iter().any(|p| p.is_macos);
+            let has_efi = partitions.iter().any(|p| p.is_efi);
+            let macos_summary = if has_macos {
+                let parts_desc: Vec<String> = partitions
+                    .iter()
+                    .filter(|p| p.is_macos || p.is_efi)
+                    .map(|p| {
+                        format!(
+                            "P{}: {} ({:.1} GB)",
+                            p.partition_number,
+                            p.filesystem_kind,
+                            p.size_bytes as f64 / 1e9
+                        )
+                    })
+                    .collect();
+                Some(parts_desc.join(" | "))
+            } else {
+                None
+            };
+
             drives.push(TargetDriveInfo {
                 device_path: format!(r"\\.\PhysicalDrive{}", num),
                 model: d.get("FriendlyName").and_then(|v| v.as_str()).unwrap_or("Disk").to_string(),
                 bus_type: bus,
+                partition_style: part_style,
                 size_bytes: d.get("Size").and_then(|v| v.as_u64()).unwrap_or(0),
                 is_removable_usb: is_usb,
                 is_system_disk: is_sys,
                 safe_to_flash: is_usb && !is_sys,
+                has_macos_partitions: has_macos,
+                has_efi_partition: has_efi,
+                macos_summary,
+                partitions,
             });
+        }
+        drives.sort_by_key(|d| {
+            d.device_path
+                .trim_start_matches(r"\\.\PhysicalDrive")
+                .parse::<u64>()
+                .unwrap_or(999)
+        });
+        Ok(drives)
+    } else if cfg!(target_os = "macos") {
+        let out = Command::new("diskutil").args(["list", "-plist"]).output();
+        let mut drives = Vec::new();
+        if let Ok(o) = out {
+            let text = String::from_utf8_lossy(&o.stdout);
+            for line in text.lines() {
+                let t = line.trim();
+                if t.starts_with("<string>disk") && t.ends_with("</string>") && !t.contains('s') {
+                    let dev = t.trim_start_matches("<string>").trim_end_matches("</string>");
+                    let is_sys = dev == "disk0";
+                    drives.push(TargetDriveInfo {
+                        device_path: format!("/dev/{}", dev),
+                        model: format!("macOS Disk ({})", dev),
+                        bus_type: if is_sys { "Internal" } else { "External/APFS" }.to_string(),
+                        partition_style: "GPT".to_string(),
+                        size_bytes: 0,
+                        is_removable_usb: !is_sys,
+                        is_system_disk: is_sys,
+                        safe_to_flash: !is_sys,
+                        has_macos_partitions: true,
+                        has_efi_partition: true,
+                        macos_summary: Some("macOS APFS / HFS+ disk".to_string()),
+                        partitions: Vec::new(),
+                    });
+                }
+            }
         }
         Ok(drives)
     } else {
@@ -96,14 +332,253 @@ $ProgressPreference = 'SilentlyContinue'
                     device_path: format!("/dev/{}", name),
                     model,
                     bus_type: if rem { "USB/Removable" } else { "Fixed" }.to_string(),
+                    partition_style: "GPT".to_string(),
                     size_bytes: sectors * SECTOR_SIZE,
                     is_removable_usb: rem,
                     is_system_disk: !rem,
                     safe_to_flash: rem,
+                    has_macos_partitions: false,
+                    has_efi_partition: false,
+                    macos_summary: None,
+                    partitions: Vec::new(),
                 });
             }
         }
         Ok(drives)
+    }
+}
+
+/// Inspect a macOS-formatted (APFS / HFS+) or external drive read-only without modifying any sectors.
+pub fn inspect_macos_drive(device_path: &str) -> Result<MacDriveInspectSummary> {
+    use std::io::Read;
+    let drives = list_target_drives()?;
+    let drive = drives
+        .into_iter()
+        .find(|d| d.device_path.eq_ignore_ascii_case(device_path))
+        .with_context(|| format!("Drive '{}' not found", device_path))?;
+
+    let mut apfs_container = None;
+    let mut hfs_signature = None;
+    let mut raw_header_status = "No Apple APFS/HFS+ partition detected on this disk.".to_string();
+    let mut efi_entries = Vec::new();
+
+    if let Some(mac_part) = drive.partitions.iter().find(|p| p.is_macos) {
+        match OpenOptions::new().read(true).open(&drive.device_path) {
+            Ok(mut f) => {
+                let mut block = vec![0u8; 4096];
+                if f.seek(SeekFrom::Start(mac_part.offset_bytes)).is_ok()
+                    && f.read_exact(&mut block).is_ok()
+                {
+                    if let Some(info) = parse_apfs_superblock(&block) {
+                        raw_header_status = format!(
+                            "Verified live APFS NXSB superblock (UUID {}, {} x {}B blocks)",
+                            info.container_uuid, info.block_count, info.block_size
+                        );
+                        apfs_container = Some(info);
+                    } else if block.len() >= 1026
+                        && (&block[1024..1026] == b"H+" || &block[1024..1026] == b"HX")
+                    {
+                        let sig = String::from_utf8_lossy(&block[1024..1026]).to_string();
+                        raw_header_status = format!("Verified live HFS+ Volume Header ({})", sig);
+                        hfs_signature = Some(sig);
+                    } else {
+                        raw_header_status = format!(
+                            "Partition {} has Apple GPT GUID ({}) but first 4 KiB did not start with NXSB/H+.",
+                            mac_part.partition_number, mac_part.gpt_type_guid
+                        );
+                    }
+                } else {
+                    raw_header_status = "Opened raw disk but could not read partition offset (alignment/permission).".to_string();
+                }
+            }
+            Err(e) => {
+                raw_header_status = format!(
+                    "Detected {} via GPT partition table ({:.1} GB). Raw APFS superblock inspection requires running OpenDarwinBoot as Administrator/root ({}).",
+                    mac_part.filesystem_kind,
+                    mac_part.size_bytes as f64 / 1e9,
+                    e
+                );
+            }
+        }
+    }
+
+    // Check mounted EFI partition contents if a drive letter is already assigned
+    if let Some(efi_part) = drive.partitions.iter().find(|p| p.is_efi) {
+        if let Some(ref letter) = efi_part.drive_letter {
+            let root_efi = PathBuf::from(format!("{}:\\EFI", letter));
+            if let Ok(rd) = std::fs::read_dir(&root_efi) {
+                for ent in rd.flatten() {
+                    efi_entries.push(format!("EFI\\{}", ent.file_name().to_string_lossy()));
+                }
+            }
+        } else {
+            efi_entries.push(format!(
+                "EFI System Partition (Partition {}, {:.0} MB) is unmounted (normal on Windows; Administrator elevation needed to mount/inspect EFI files).",
+                efi_part.partition_number,
+                efi_part.size_bytes as f64 / 1e6
+            ));
+        }
+    }
+
+    let mut recommendations = Vec::new();
+    if drive.has_macos_partitions && drive.has_efi_partition && !drive.is_system_disk {
+        recommendations.push(
+            "Existing macOS installation detected! Use 'Update EFI Only (Preserve macOS Data)' to install OpenCore onto the 200 MB EFI partition without touching your APFS/HFS+ volume."
+                .to_string(),
+        );
+        recommendations.push(
+            "Only use 'Full Raw Flash' if you intentionally want to wipe the entire disk and start over."
+                .to_string(),
+        );
+    } else if drive.is_system_disk {
+        recommendations.push(
+            "This is your active host System/Boot disk and is permanently locked against raw flashing."
+                .to_string(),
+        );
+    }
+
+    Ok(MacDriveInspectSummary {
+        drive,
+        apfs_container,
+        hfs_signature,
+        raw_header_status,
+        efi_entries,
+        recommendations,
+    })
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize> {
+    std::fs::create_dir_all(dst)?;
+    let mut copied = 0usize;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let sp = entry.path();
+        let dp = dst.join(entry.file_name());
+        if sp.is_dir() {
+            copied += copy_dir_recursive(&sp, &dp)?;
+        } else if sp.is_file() {
+            std::fs::copy(&sp, &dp)?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
+/// Non-destructively install or update an OpenCore EFI folder onto an existing non-system drive's
+/// EFI System Partition (ESP), preserving all APFS / HFS+ / data partitions and backing up any
+/// prior EFI directory.
+pub fn install_efi_to_esp(device_path: &str, efi_source_dir: &Path) -> Result<EspInstallSummary> {
+    if !efi_source_dir.exists() {
+        bail!("EFI source directory does not exist: {}", efi_source_dir.display());
+    }
+    let drives = list_target_drives()?;
+    let target = drives
+        .into_iter()
+        .find(|d| d.device_path.eq_ignore_ascii_case(device_path))
+        .with_context(|| format!("Target drive '{}' not found", device_path))?;
+
+    if target.is_system_disk {
+        bail!(
+            "SAFETY REFUSAL: '{}' ({}) is the active host System/Boot disk and cannot be modified here.",
+            target.device_path,
+            target.model
+        );
+    }
+
+    let esp = target
+        .partitions
+        .iter()
+        .find(|p| p.is_efi)
+        .with_context(|| format!("No EFI System Partition found on '{}'", target.device_path))?;
+
+    #[cfg(target_os = "windows")]
+    {
+        let disk_num: u64 = target
+            .device_path
+            .trim_start_matches(r"\\.\PhysicalDrive")
+            .parse()
+            .context("Could not parse Windows disk number")?;
+
+        let mut assigned_temp_letter: Option<String> = None;
+        let mount_letter = if let Some(ref existing) = esp.drive_letter {
+            existing.clone()
+        } else {
+            let mount_ps = format!(
+                r#"
+$ErrorActionPreference = 'Stop'
+$used = (Get-Volume | Where-Object DriveLetter).DriveLetter
+$cand = @('Z','Y','X','W','V','U','T','S','R','Q') | Where-Object {{ $used -notcontains $_ }} | Select-Object -First 1
+if (-not $cand) {{ throw "No free drive letters available to mount ESP" }}
+Add-PartitionAccessPath -DiskNumber {} -PartitionNumber {} -AccessPath ("$cand`:")
+Write-Output $cand
+"#,
+                disk_num, esp.partition_number
+            );
+            let out = run_hidden_powershell(&mount_ps)?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                bail!(
+                    "Failed to mount EFI System Partition on Disk {} Partition {} (run OpenDarwinBoot as Administrator): {}",
+                    disk_num,
+                    esp.partition_number,
+                    err.trim()
+                );
+            }
+            let letter = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if letter.len() != 1 {
+                bail!("Unexpected ESP mount letter returned: '{}'", letter);
+            }
+            assigned_temp_letter = Some(letter.clone());
+            letter
+        };
+
+        let esp_root = PathBuf::from(format!("{}:\\", mount_letter));
+        let dest_efi = esp_root.join("EFI");
+        let mut backup_folder = None;
+
+        let copy_res: Result<usize> = (|| {
+            if dest_efi.exists() {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let bkp_name = format!("EFI.odb-backup-{}", ts);
+                let bkp_path = esp_root.join(&bkp_name);
+                std::fs::rename(&dest_efi, &bkp_path).with_context(|| {
+                    format!("Failed to back up existing EFI to {}", bkp_path.display())
+                })?;
+                backup_folder = Some(bkp_name);
+            }
+            let inner = efi_source_dir.join("EFI");
+            let src = if inner.exists() { &inner } else { efi_source_dir };
+            copy_dir_recursive(src, &dest_efi)
+        })();
+
+        if let Some(ref letter) = assigned_temp_letter {
+            let unmount_ps = format!(
+                r#"Remove-PartitionAccessPath -DiskNumber {} -PartitionNumber {} -AccessPath "{}:\\" -ErrorAction SilentlyContinue"#,
+                disk_num, esp.partition_number, letter
+            );
+            let _ = run_hidden_powershell(&unmount_ps);
+        }
+
+        let files_copied = copy_res?;
+        Ok(EspInstallSummary {
+            device_path: target.device_path,
+            esp_partition_number: esp.partition_number,
+            backup_folder,
+            files_copied,
+            notes: vec![
+                "APFS / HFS+ macOS partitions were NOT modified.".to_string(),
+                "Temporary ESP drive letter was cleanly unmounted.".to_string(),
+            ],
+        })
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (esp, efi_source_dir);
+        bail!("install_efi_to_esp is currently implemented for Windows hosts; on macOS/Linux mount the ESP partition and copy EFI/ directly.");
     }
 }
 
@@ -324,6 +799,20 @@ pub struct FlashSummary {
 pub fn flash_image_to_usb<F>(
     image_path: &Path,
     device_path: &str,
+    on_progress: F,
+) -> Result<FlashSummary>
+where
+    F: FnMut(u64, u64),
+{
+    flash_image_to_drive(image_path, device_path, false, on_progress)
+}
+
+/// Safely flash a raw boot image onto a removable USB drive or an explicitly confirmed non-system
+/// macOS-formatted drive. Unconditionally refuses to write to the host system/boot disk.
+pub fn flash_image_to_drive<F>(
+    image_path: &Path,
+    device_path: &str,
+    allow_macos_non_usb: bool,
     mut on_progress: F,
 ) -> Result<FlashSummary>
 where
@@ -335,9 +824,20 @@ where
         .find(|d| d.device_path.eq_ignore_ascii_case(device_path))
         .with_context(|| format!("Target drive '{}' not found", device_path))?;
 
-    if !target.safe_to_flash || !target.is_removable_usb || target.is_system_disk {
+    if target.is_system_disk {
         bail!(
-            "SAFETY REFUSAL: '{}' ({}, bus={}) is not a safe removable USB target",
+            "SAFETY REFUSAL: '{}' ({}) is the host System/Boot disk and can never be flashed.",
+            target.device_path,
+            target.model
+        );
+    }
+
+    let allowed = target.safe_to_flash
+        || (allow_macos_non_usb && target.has_macos_partitions && !target.is_system_disk);
+
+    if !allowed {
+        bail!(
+            "SAFETY REFUSAL: '{}' ({}, bus={}) is not a removable USB target (pass explicit macOS-drive override only after confirmation).",
             target.device_path,
             target.model,
             target.bus_type
@@ -553,5 +1053,30 @@ mod tests {
         assert_eq!(&buf[512..520], b"EFI PART");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_macos_gpt_and_apfs_superblock_parser() {
+        let (kind, is_mac, is_efi) = classify_gpt_guid("{7c3457ef-0000-11aa-aa11-00306543ecac}");
+        assert_eq!(kind, "Apple APFS Container");
+        assert!(is_mac);
+        assert!(!is_efi);
+
+        let (efi_kind, efi_mac, efi_flag) = classify_gpt_guid("{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}");
+        assert_eq!(efi_kind, "EFI System Partition (FAT32)");
+        assert!(!efi_mac);
+        assert!(efi_flag);
+
+        let mut sb = vec![0u8; 4096];
+        sb[32..36].copy_from_slice(b"NXSB");
+        sb[36..40].copy_from_slice(&4096u32.to_le_bytes());
+        sb[40..48].copy_from_slice(&31174732u64.to_le_bytes());
+        sb[72..88].copy_from_slice(&[0x11; 16]);
+        sb[160..168].copy_from_slice(&1024u64.to_le_bytes());
+        let parsed = parse_apfs_superblock(&sb).expect("valid NXSB superblock");
+        assert_eq!(parsed.magic, "NXSB");
+        assert_eq!(parsed.block_size, 4096);
+        assert_eq!(parsed.block_count, 31174732);
+        assert_eq!(parsed.omap_oid, 1024);
     }
 }

@@ -11,6 +11,7 @@ odb-synth = { path = "../odb-synth" }
 odb-fetch = { path = "../odb-fetch" }
 odb-flash = { path = "../odb-flash" }
 odb-kc = { path = "../odb-kc" }
+odb-vm = { path = "../odb-vm" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

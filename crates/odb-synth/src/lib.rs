@@ -78,7 +78,12 @@ pub struct OpenCoreCacheSummary {
 }
 
 fn download_bytes(url: &str) -> Result<Vec<u8>> {
-    let resp = ureq::get(url)
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(120))
+        .build();
+    let resp = agent
+        .get(url)
         .set("User-Agent", "OpenDarwinBoot/0.1")
         .call()
         .with_context(|| format!("Failed to GET {}", url))?;
@@ -660,7 +665,14 @@ pub fn synthesize_efi_bundle(
 
     let (ocvalidate_passed, ocvalidate_output) = if let Some(val_bin) = ocval_bin {
         if val_bin.exists() {
-            let out = Command::new(&val_bin).arg(&cfg_path).output()?;
+            let mut cmd = Command::new(&val_bin);
+            cmd.arg(&cfg_path).stdin(std::process::Stdio::null());
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            let out = cmd.output()?;
             let combined = format!(
                 "{}{}",
                 String::from_utf8_lossy(&out.stdout),

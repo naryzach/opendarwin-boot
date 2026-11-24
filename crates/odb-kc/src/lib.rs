@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -301,6 +301,112 @@ pub fn sign_macho_adhoc_bytes(data: &[u8], identifier: &str) -> Result<(Vec<u8>,
             signature_size: final_sb.len() as u32,
         },
     ))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Im4pUnpackSummary {
+    pub im4p_tag: String,
+    pub description: String,
+    pub compression: String,
+    pub compressed_bytes: usize,
+    pub unpacked_bytes: usize,
+    pub macho_summary: Option<MachOInspectResult>,
+}
+
+fn read_der_tlv(data: &[u8], pos: usize) -> Result<(u8, usize, usize, usize)> {
+    if pos >= data.len() {
+        bail!("Unexpected EOF while parsing DER TLV at offset {}", pos);
+    }
+    let tag = data[pos];
+    let len_byte = *data.get(pos + 1).context("Truncated DER length")?;
+    let (val_start, val_len) = if (len_byte & 0x80) == 0 {
+        (pos + 2, len_byte as usize)
+    } else {
+        let num_bytes = (len_byte & 0x7F) as usize;
+        if num_bytes == 0 || num_bytes > 4 || pos + 2 + num_bytes > data.len() {
+            bail!("Unsupported DER length encoding at offset {}", pos);
+        }
+        let mut l = 0usize;
+        for b in &data[pos + 2..pos + 2 + num_bytes] {
+            l = (l << 8) | (*b as usize);
+        }
+        (pos + 2 + num_bytes, l)
+    };
+    let next = val_start + val_len;
+    if next > data.len() {
+        bail!("DER element exceeds buffer length ({} > {})", next, data.len());
+    }
+    Ok((tag, val_start, val_len, next))
+}
+
+/// Unpack an Apple Image4 Payload (`IM4P`) such as `kernelcache.release.vma2` or `DeviceTree.vma2macosap.im4p`,
+/// automatically decompressing LZFSE (`bvx2`/`bvx-`/`bvxn`) payloads into raw Mach-O or DeviceTree bytes.
+pub fn unpack_im4p_bytes(data: &[u8]) -> Result<(Vec<u8>, Im4pUnpackSummary)> {
+    let (seq_tag, seq_start, seq_len, _) = read_der_tlv(data, 0)?;
+    if seq_tag != 0x30 {
+        bail!("Not a DER SEQUENCE / IM4P container (tag=0x{:02x})", seq_tag);
+    }
+    let seq_end = seq_start + seq_len;
+    let (_, m_start, m_len, p1) = read_der_tlv(data, seq_start)?;
+    let magic = std::str::from_utf8(&data[m_start..m_start + m_len]).unwrap_or("");
+    if magic != "IM4P" {
+        bail!("Expected IM4P magic, got '{}'", magic);
+    }
+    let (_, t_start, t_len, p2) = read_der_tlv(data, p1)?;
+    let im4p_tag = String::from_utf8_lossy(&data[t_start..t_start + t_len]).to_string();
+
+    let (_, d_start, d_len, p3) = read_der_tlv(data, p2)?;
+    let description = String::from_utf8_lossy(&data[d_start..d_start + d_len]).to_string();
+
+    if p3 >= seq_end {
+        bail!("IM4P missing payload OCTET STRING");
+    }
+    let (pay_tag, pay_start, pay_len, _) = read_der_tlv(data, p3)?;
+    if pay_tag != 0x04 {
+        bail!("Expected OCTET STRING (0x04) payload, got 0x{:02x}", pay_tag);
+    }
+    let raw_payload = &data[pay_start..pay_start + pay_len];
+
+    let (unpacked, compression) = if raw_payload.len() >= 4
+        && (raw_payload.starts_with(b"bvx2")
+            || raw_payload.starts_with(b"bvx-")
+            || raw_payload.starts_with(b"bvxn")
+            || raw_payload.starts_with(b"bvx1"))
+    {
+        let mut dec = lzfse_rust::LzfseDecoder::default();
+        let mut out = Vec::new();
+        dec.decode_bytes(raw_payload, &mut out)
+            .map_err(|e| anyhow::anyhow!("LZFSE decode error: {:?}", e))?;
+        (out, "LZFSE".to_string())
+    } else {
+        (raw_payload.to_vec(), "None".to_string())
+    };
+
+    let macho_summary = inspect_macho_bytes(&unpacked).ok();
+
+    Ok((
+        unpacked.clone(),
+        Im4pUnpackSummary {
+            im4p_tag,
+            description,
+            compression,
+            compressed_bytes: raw_payload.len(),
+            unpacked_bytes: unpacked.len(),
+            macho_summary,
+        },
+    ))
+}
+
+pub fn unpack_im4p_file(input: &Path, output: Option<&Path>) -> Result<Im4pUnpackSummary> {
+    let raw = std::fs::read(input)?;
+    let (unpacked, summary) = unpack_im4p_bytes(&raw)?;
+    if let Some(out) = output {
+        if let Some(p) = out.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::write(out, &unpacked)?;
+    }
+    Ok(summary)
 }
 
 #[cfg(test)]

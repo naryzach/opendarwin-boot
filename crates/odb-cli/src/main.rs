@@ -62,8 +62,20 @@ enum Commands {
     InspectPkg {
         path: PathBuf,
     },
-    /// List physical disk drives and mark removable USB flash targets safely
+    /// List physical disk drives, GPT partitions, and detected macOS (APFS/HFS+) targets
     ListDrives,
+    /// Inspect a macOS-formatted (APFS/HFS+) or external drive read-only
+    InspectDrive {
+        #[arg(short, long)]
+        device: String,
+    },
+    /// Non-destructively install or update OpenCore EFI on a non-system drive's EFI System Partition
+    InstallEfi {
+        #[arg(short, long)]
+        device: String,
+        #[arg(short, long, default_value = "build/efi_out")]
+        efi_dir: PathBuf,
+    },
     /// Build a UEFI-bootable GPT + FAT32 raw disk image (.img) from synthesized EFI & optional recovery dir
     BuildImage {
         #[arg(short, long, default_value = "build/efi_out")]
@@ -77,12 +89,14 @@ enum Commands {
         #[arg(long, default_value_t = 800)]
         recovery_mb: u64,
     },
-    /// Flash a raw boot image onto a verified removable USB physical drive
+    /// Flash a raw boot image onto a verified removable USB (or explicitly confirmed macOS) physical drive
     FlashUsb {
         #[arg(short, long)]
         image: PathBuf,
         #[arg(short, long)]
         device: String,
+        #[arg(long, default_value_t = false, help = "Explicitly allow raw flashing a non-USB non-system macOS drive (ERASES ALL DATA)")]
+        allow_macos_drive: bool,
     },
     /// Inspect a Mach-O binary or Apple KernelCollection (.kc MH_FILESET)
     InspectMacho {
@@ -94,6 +108,42 @@ enum Commands {
         output: PathBuf,
         #[arg(short, long, default_value = "org.opendarwinboot.signed")]
         identifier: String,
+    },
+    /// Unpack an Apple IM4P payload (e.g. macOS 27 kernelcache.release.vma2 or DeviceTree) and decompress LZFSE
+    UnpackIm4p {
+        input: PathBuf,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Probe host virtualization & KVM/WSL2/QEMU readiness for the OpenDarwinBoot VM branch
+    VmProbe,
+    /// Export a ready-to-boot VM launch bundle (wsl2-kvm-x86, proxmox-qemu, or qemu-arm64-macos27)
+    VmExport {
+        #[arg(long, default_value = "opendarwin-vm")]
+        name: String,
+        #[arg(long, default_value = "wsl2-kvm-x86")]
+        backend: String,
+        #[arg(long, default_value = "tahoe-26")]
+        macos: String,
+        #[arg(long, default_value_t = 6)]
+        cores: u32,
+        #[arg(long, default_value_t = 8192)]
+        memory_mb: u32,
+        #[arg(long, default_value_t = 96)]
+        disk_gb: u32,
+        #[arg(long)]
+        efi_image: Option<String>,
+        #[arg(long)]
+        gpu_bdf: Option<String>,
+        #[arg(short, long, default_value = "build/vm_export")]
+        output_dir: PathBuf,
+    },
+    /// Remotely extract & analyze macOS 27 Golden Gate (VirtualMac2,1) kernelcache & DeviceTree via HTTP Range
+    Macos27Analyze {
+        #[arg(long, default_value = odb_vm::MACOS_27_DEFAULT_IPSW_URL)]
+        ipsw_url: String,
+        #[arg(short, long, default_value = "build/macos27_lab")]
+        output_dir: PathBuf,
     },
 }
 
@@ -175,6 +225,14 @@ fn main() -> Result<()> {
             let drives = odb_flash::list_target_drives()?;
             println!("{}", serde_json::to_string_pretty(&drives)?);
         }
+        Commands::InspectDrive { device } => {
+            let res = odb_flash::inspect_macos_drive(&device)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::InstallEfi { device, efi_dir } => {
+            let res = odb_flash::install_efi_to_esp(&device, &efi_dir)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
         Commands::BuildImage {
             efi_dir,
             recovery_dir,
@@ -191,11 +249,20 @@ fn main() -> Result<()> {
             )?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
-        Commands::FlashUsb { image, device } => {
-            let summary = odb_flash::flash_image_to_usb(&image, &device, |done, total| {
-                let pct = if total > 0 { (done * 100) / total } else { 100 };
-                eprintln!("[*] Flashing {}: {}% ({}/{})", device, pct, done, total);
-            })?;
+        Commands::FlashUsb {
+            image,
+            device,
+            allow_macos_drive,
+        } => {
+            let summary = odb_flash::flash_image_to_drive(
+                &image,
+                &device,
+                allow_macos_drive,
+                |done, total| {
+                    let pct = if total > 0 { (done * 100) / total } else { 100 };
+                    eprintln!("[*] Flashing {}: {}% ({}/{})", device, pct, done, total);
+                },
+            )?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
         Commands::InspectMacho { path } => {
@@ -211,6 +278,43 @@ fn main() -> Result<()> {
             let (signed, summary) = odb_kc::sign_macho_adhoc_bytes(&raw, &identifier)?;
             std::fs::write(&output, &signed)?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        Commands::UnpackIm4p { input, output } => {
+            let summary = odb_kc::unpack_im4p_file(&input, output.as_deref())?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        Commands::VmProbe => {
+            let probe = odb_vm::probe_vm_runtime();
+            println!("{}", serde_json::to_string_pretty(&probe)?);
+        }
+        Commands::VmExport {
+            name,
+            backend,
+            macos,
+            cores,
+            memory_mb,
+            disk_gb,
+            efi_image,
+            gpu_bdf,
+            output_dir,
+        } => {
+            let req = odb_vm::VmExportRequest {
+                vm_name: name,
+                backend,
+                target_macos: macos,
+                cpu_cores: cores,
+                memory_mb,
+                disk_gb,
+                efi_image_path: efi_image,
+                gpu_bdf,
+                output_dir: output_dir.display().to_string(),
+            };
+            let res = odb_vm::export_vm_bundle(&req, None)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::Macos27Analyze { ipsw_url, output_dir } => {
+            let res = odb_vm::extract_and_analyze_macos27(&ipsw_url, &output_dir)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
         }
     }
     Ok(())

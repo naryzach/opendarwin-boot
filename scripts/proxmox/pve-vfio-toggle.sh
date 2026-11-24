@@ -65,7 +65,17 @@ switch_to_vfio() {
             echo "Re-run with: $0 vfio --stop-gpu-lxc" >&2
             exit 1
         fi
-        echo "[*] Stopping LXC ${GPU_LXC_ID}..."
+        echo "[*] Gracefully stopping GPU containers (frigate, immich-ml) inside LXC ${GPU_LXC_ID} (keeping mosquitto up)..."
+        pct exec "${GPU_LXC_ID}" -- docker stop frigate immich-ml >/dev/null 2>&1 || true
+        sleep 2
+    fi
+
+    echo "[*] Stopping nvidia-persistenced.service if active..."
+    systemctl stop nvidia-persistenced.service >/dev/null 2>&1 || true
+    sleep 1
+
+    if command -v lsof >/dev/null 2>&1 && lsof /dev/nvidia* >/dev/null 2>&1; then
+        echo "WARNING: Remaining /dev/nvidia* holders detected; stopping LXC ${GPU_LXC_ID} cleanly..."
         pct stop "${GPU_LXC_ID}"
         sleep 2
     fi
@@ -127,9 +137,17 @@ switch_to_host() {
         fi
     done
 
+    echo "[*] Starting nvidia-persistenced.service..."
+    systemctl start nvidia-persistenced.service >/dev/null 2>&1 || true
+
     if [[ "${start_lxc}" == "true" ]]; then
-        echo "[*] Starting LXC ${GPU_LXC_ID}..."
-        pct start "${GPU_LXC_ID}"
+        if pct status "${GPU_LXC_ID}" | grep -q "running"; then
+            echo "[*] Restarting GPU containers (frigate, immich-ml) inside LXC ${GPU_LXC_ID}..."
+            pct exec "${GPU_LXC_ID}" -- docker start frigate immich-ml >/dev/null 2>&1 || true
+        else
+            echo "[*] Starting LXC ${GPU_LXC_ID}..."
+            pct start "${GPU_LXC_ID}"
+        fi
     fi
 
     echo "[✓] GTX 1660 Ti restored to host drivers."

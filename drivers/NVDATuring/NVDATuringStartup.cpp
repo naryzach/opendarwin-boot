@@ -1,4 +1,5 @@
 #include "NVDATuringStartup.hpp"
+#include "NVDATuringVbios.hpp"
 #include <IOKit/IOLib.h>
 
 #define super IOService
@@ -59,6 +60,40 @@ bool NVDATuringStartup::start(IOService *provider) {
 
     setProperty("NVChipBoot0", pmcBoot0_, 32);
     setProperty("NVArch", "TU116");
+
+    /* Read live VBIOS from NV_PROM (BAR0 + 0x300000, first 64 KiB) and parse BIT/DCB 4.1 */
+    static constexpr size_t kPromReadBytes = 65536;
+    auto *romBuf = static_cast<uint8_t *>(IOMalloc(kPromReadBytes));
+    if (romBuf) {
+        for (size_t off = 0; off < kPromReadBytes; off += 4) {
+            const UInt32 word = readBar0(kNV_PROM_BASE + static_cast<UInt32>(off));
+            romBuf[off + 0] = static_cast<uint8_t>(word & 0xffu);
+            romBuf[off + 1] = static_cast<uint8_t>((word >> 8) & 0xffu);
+            romBuf[off + 2] = static_cast<uint8_t>((word >> 16) & 0xffu);
+            romBuf[off + 3] = static_cast<uint8_t>((word >> 24) & 0xffu);
+        }
+        NVTuringVbiosSummary vbios {};
+        if (NVDATuringParseVbiosImage(romBuf, kPromReadBytes, &vbios)) {
+            setProperty("NVVbiosValid", vbios.valid_rom_signature);
+            setProperty("NVDcbVersion", vbios.dcb_version, 8);
+            setProperty("NVConnectorCount", vbios.connector_count, 8);
+            IOLog("NVDATuringStartup: VBIOS valid (PCI %04x:%04x, DCB 0x%02x, %u connectors)\n",
+                  vbios.pci_vendor_id, vbios.pci_device_id, vbios.dcb_version, vbios.connector_count);
+            for (uint8_t i = 0; i < vbios.connector_count && i < 16; ++i) {
+                IOLog("NVDATuringStartup:   connector[%u] = %s (type=0x%02x loc=0x%02x gpio=%u)\n",
+                      vbios.connectors[i].index,
+                      NVDATuringDcbConnectorTypeName(vbios.connectors[i].type),
+                      vbios.connectors[i].type,
+                      vbios.connectors[i].location,
+                      vbios.connectors[i].hotplug_gpio);
+            }
+        } else {
+            IOLog("NVDATuringStartup: NV_PROM read did not contain a 0x55AA VBIOS header (sig=%02x %02x)\n",
+                  romBuf[0], romBuf[1]);
+        }
+        IOFree(romBuf, kPromReadBytes);
+    }
+
     registerService();
     IOLog("NVDATuringStartup::start: TU116 bring-up skeleton ready (PMC_BOOT_0=0x%08x)\n", pmcBoot0_);
     return true;

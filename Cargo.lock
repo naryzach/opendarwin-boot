@@ -558,6 +558,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "lzfse_rust"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5edeac3ec657925dececc672bdd58fa2212291886ddcb3e08aa46924c78340c6"
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -584,7 +590,7 @@ dependencies = [
 
 [[package]]
 name = "odb-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -594,13 +600,14 @@ dependencies = [
  "odb-probe",
  "odb-solver",
  "odb-synth",
+ "odb-vm",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "odb-fetch"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "flate2",
@@ -612,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "odb-flash"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -624,9 +631,10 @@ dependencies = [
 
 [[package]]
 name = "odb-kc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
+ "lzfse_rust",
  "serde",
  "serde_json",
  "sha2",
@@ -634,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "odb-probe"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -643,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "odb-solver"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "odb-probe",
@@ -653,10 +661,23 @@ dependencies = [
 
 [[package]]
 name = "odb-synth"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "odb-probe",
+ "odb-solver",
+ "serde",
+ "serde_json",
+ "ureq",
+ "zip",
+]
+
+[[package]]
+name = "odb-vm"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "odb-kc",
  "odb-solver",
  "serde",
  "serde_json",

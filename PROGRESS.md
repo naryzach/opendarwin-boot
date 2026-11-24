@@ -1,6 +1,6 @@
 # Project Progress, Flexible Timeline & Bring-Up Tracker (`opendarwin-boot`)
 
-> **Last Updated:** 2026-11-17
+> **Last Updated:** 2026-11-24
 > **Current Active Focus:** **M4.2 (Proxmox Monterey PoC), M1.1-M1.2 (odb-probe/fetch) & M2.1 (NVDATuring.kext)**
 > **Master Plan Reference:** [`docs/MASTER_PLAN.md`](./docs/MASTER_PLAN.md)
 > **Repository URL:** `https://github.com/naryzach/opendarwin-boot`
@@ -14,7 +14,7 @@
 | **L1** | **Frictionless Universal Boot-Drive & Provisioning App**<br>_Zero-Mac hardware profiler, Apple CDN installer fetcher, OpenCore/ACPI synthesizer, Rufus-style raw disk flasher & Tauri Studio GUI_ | `4` | `6 / 12` | `█████░░░░░ 50%` |
 | **L2** | **Full Open-Source Driver Stack for All Computers & Peripherals**<br>_NVDATuring.kext (GTX 1660 Ti) -> Multi-GPU (Ampere/Ada/Blackwell, AMD RDNA3/4, Intel Arc/Xe) + Wi-Fi 6E/7, 2.5G/10G NIC, Audio, NVMe & USB4_ | `4` | `0 / 10` | `░░░░░░░░░░ 0%` |
 | **L3** | **Rebuilding macOS Binaries for Native Newest macOS on Intel/AMD**<br>_Automated Ghidra/LLVM RE farm on Ryan-i9, Darwin OSS source builder, Mach-O slice relinker, #UD AVX-512/AMD MSR emulator & offline KC/DSC builder_ | `4` | `3 / 9` | `███░░░░░░░ 33%` |
-| **L4** | **Bootloader Installation, Multi-OS Dual-Booting & VM Support**<br>_Non-destructive partitioner/ESP manager, boot-loop watchdog, turnkey Proxmox/QEMU/WSL2 exporter, Looking Glass IVSHMEM display & HIL CI farm_ | `4` | `0 / 6` | `░░░░░░░░░░ 0%` |
+| **L4** | **Bootloader Installation, Multi-OS Dual-Booting & VM Support**<br>_Non-destructive partitioner/ESP manager, boot-loop watchdog, turnkey Proxmox/QEMU/WSL2 exporter, Looking Glass IVSHMEM display & HIL CI farm_ | `4` | `1 / 6` | `█░░░░░░░░░ 16%` |
 
 ---
 
@@ -35,11 +35,11 @@
 | **M3.3** | `L3` | Kernel `#UD` ISA Emulator (`AVX-512`/AMD MSR) & Apple Silicon/ANE Shims | Weeks 22-36 | `2027-07-27` | `0/2` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 | **M3.4** | `L3` | Offline Kernel Collection (`.kc`) & `dyld_shared_cache` Rebuilder | Weeks 12-18 | `2027-03-23` | `0/1` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
 | **M4.1** | `L4` | Intelligent Bootloader Manager, Safe Dual-Boot & Watchdog (`odb-bootmgr`) | Weeks 10-15 | `2027-03-02` | `0/1` | `░░░░░░░░░░ 0%` | ⚪ Planned |
-| **M4.2** | `L4` | Proxmox Monterey PoC (`VM 210`) & 1-Click Hypervisor Appliance Exporter | Weeks 1-2 | `2026-12-01` | `0/3` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
+| **M4.2** | `L4` | Proxmox Monterey PoC (`VM 210`) & 1-Click Hypervisor Appliance Exporter | Weeks 1-2 | `2026-12-01` | `1/3` | `███░░░░░░░ 33%` | 🟡 In Progress |
 | **M4.3** | `L4` | Paravirtualized Display (`Looking Glass` IVSHMEM) & `VirtIO-FS` Shared I/O | Weeks 14-20 | `2027-04-06` | `0/1` | `░░░░░░░░░░ 0%` | ⚪ Planned |
 | **M4.4** | `L4` | Automated Hardware-in-the-Loop (HIL) CI/CD Regression Farm | Weeks 20-40 | `2027-08-24` | `0/1` | `░░░░░░░░░░ 0%` | 🟡 In Progress |
 
-**Overall Short-Term Goal Completion:** `9 / 37` done (`24%`), `9` actively in progress
+**Overall Short-Term Goal Completion:** `10 / 37` done (`27%`), `9` actively in progress
 
 ---
 
@@ -209,7 +209,7 @@
 - [ ] ⬜ **`S4.2.2`** Set up Reference Linux VFIO VM & QEMU BAR0 MMIO trace harness (`trace:vfio_region_*`) on `pve` `[Weeks 2-3 -> 2026-12-08]`
   - **Kickoff:** Provision lightweight Debian/Ubuntu VFIO VM on `pve` with `nvidia-open 560.35.03` to record golden BAR0 GSP boot trace
   - **Hurdle:** *High-frequency VFIO MMIO tracing can slow down GSP boot if logged synchronously to disk* → **Mitigation:** Use QEMU ring-buffer trace backend or filter specifically to `NV_PGSP` (`0x110000`) and `NV_PSEC` (`0x840000`)
-- [ ] ⬜ **`S4.2.3`** 1-Click VM appliance exporter (`odb-cli vm-export --proxmox / --qemu / --wsl2`) `[Weeks 8-12 -> 2027-02-09]`
+- [x] ✅ **`S4.2.3`** 1-Click VM appliance exporter (`odb-cli vm-export --proxmox / --qemu / --wsl2`) `[Weeks 8-12 -> 2027-02-09]` — *Implemented crates/odb-vm with WSL2 KVM x86_64, Proxmox VE VFIO, and macOS 27 Golden Gate ARM64 vmapple research exporters plus remote HTTP-Range IPSW extraction and Studio VM tab.*
   - **Kickoff:** Port `provision-monterey-vm.sh` and `pve-vfio-toggle.sh` into `crates/odb-vm` with automatic Proxmox storage/CPU detection
 
 #### M4.3 — Paravirtualized Display (`Looking Glass` IVSHMEM) & `VirtIO-FS` Shared I/O (Weeks 14-20 | Target: `2027-04-06`)
@@ -312,3 +312,6 @@ python scripts/track.py hurdle S2.1.2 --issue "WPR2 alignment" --mitigation "Mat
 - `S1.2.2` marked `in_progress`: Added XAR (.pkg) header/TOC parser and PBZX chunk stream inspector to crates/odb-fetch with unit tests
 - `S3.2.2` marked `in_progress`: Implemented thin 64-bit Mach-O SHA-256 ad-hoc LC_CODE_SIGNATURE (CS_CodeDirectory v20400) signer in crates/odb-kc; verified on NVDAStartupWeb
 - `S1.4.2` marked `done`: Built and published OpenDarwinBoot Studio v0.1.0 across Windows (NSIS installer & portable zip), macOS (.dmg & .app.tar.gz), and Linux (.deb & portable tar.gz) via Forgejo Actions release pipeline.
+
+### 2026-11-24 — Task Progress Update
+- `S4.2.3` marked `done`: Implemented crates/odb-vm with WSL2 KVM x86_64, Proxmox VE VFIO, and macOS 27 Golden Gate ARM64 vmapple research exporters plus remote HTTP-Range IPSW extraction and Studio VM tab.

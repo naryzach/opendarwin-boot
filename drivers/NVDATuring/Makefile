@@ -13,7 +13,7 @@ CXXFLAGS := -std=c++17 -arch x86_64 -mkernel -fapple-kext -nostdinc \
 
 LDFLAGS := -arch x86_64 -mkernel -Xlinker -kext -nostdlib -lkmodc++ -lkmod -lcc_kext
 
-SRCS := NVDATuringStartup.cpp
+SRCS := NVDATuringStartup.cpp NVDATuringVbios.cpp
 OBJS := $(SRCS:.cpp=.o)
 
 .PHONY: all clean
