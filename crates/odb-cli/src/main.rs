@@ -145,6 +145,13 @@ enum Commands {
         #[arg(short, long, default_value = "build/macos27_lab")]
         output_dir: PathBuf,
     },
+    /// Inspect live status, ECID, SSH port, and serial console tail of a macOS 27 Golden Gate VM
+    VmStatus {
+        #[arg(long, default_value = "/opt/opendarwin-vmapple/vms/macos27-goldengate")]
+        vm_dir: String,
+        #[arg(long, default_value_t = 10022)]
+        ssh_port: u16,
+    },
 }
 
 fn main() -> Result<()> {
@@ -315,6 +322,10 @@ fn main() -> Result<()> {
         Commands::Macos27Analyze { ipsw_url, output_dir } => {
             let res = odb_vm::extract_and_analyze_macos27(&ipsw_url, &output_dir)?;
             println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::VmStatus { vm_dir, ssh_port } => {
+            let st = odb_vm::inspect_macos27_vm_status(&vm_dir, ssh_port);
+            println!("{}", serde_json::to_string_pretty(&st)?);
         }
     }
     Ok(())

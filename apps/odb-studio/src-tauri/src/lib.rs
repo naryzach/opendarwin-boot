@@ -7,8 +7,8 @@ use odb_probe::{FirmwareDumpSummary, HardwareProfile};
 use odb_solver::BuildPlan;
 use odb_synth::SynthSummary;
 use odb_vm::{
-    MacOS27ExtractSummary, MacOS27FirmwareCatalogEntry, VmExportRequest, VmExportSummary,
-    VmRuntimeProbe,
+    MacOS27ExtractSummary, MacOS27FirmwareCatalogEntry, MacOS27VmStatus, VmExportRequest,
+    VmExportSummary, VmRuntimeProbe,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -535,6 +535,20 @@ async fn cmd_analyze_macos27(
     Ok(res)
 }
 
+#[tauri::command]
+async fn cmd_macos27_vm_status(
+    vm_dir: Option<String>,
+    ssh_port: Option<u16>,
+) -> Result<MacOS27VmStatus, String> {
+    let dir = vm_dir
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "/opt/opendarwin-vmapple/vms/macos27-goldengate".to_string());
+    let port = ssh_port.unwrap_or(10022);
+    tauri::async_runtime::spawn_blocking(move || odb_vm::inspect_macos27_vm_status(&dir, port))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -557,7 +571,8 @@ pub fn run() {
             cmd_probe_vm_runtime,
             cmd_macos27_catalog,
             cmd_export_vm_bundle,
-            cmd_analyze_macos27
+            cmd_analyze_macos27,
+            cmd_macos27_vm_status
         ])
         .run(tauri::generate_context!())
         .expect("error while running OpenDarwinBoot Studio");

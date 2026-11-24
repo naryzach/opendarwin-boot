@@ -16,8 +16,11 @@ pub struct VmRuntimeProbe {
     pub has_wsl2: bool,
     pub has_wsl2_kvm: bool,
     pub has_native_kvm: bool,
+    pub has_vmapple_toolchain: bool,
     pub qemu_x86_path: Option<String>,
     pub qemu_aarch64_path: Option<String>,
+    pub ambrosia_firmware_path: Option<String>,
+    pub reims_restore_path: Option<String>,
     pub recommended_x86_backend: String,
     pub recommended_macos27_backend: String,
     pub notes: Vec<String>,
@@ -126,8 +129,11 @@ pub fn probe_vm_runtime() -> VmRuntimeProbe {
     let mut has_wsl2 = false;
     let mut has_wsl2_kvm = false;
     let mut has_native_kvm = Path::new("/dev/kvm").exists();
+    let mut has_vmapple_toolchain = false;
     let mut qemu_x86 = find_in_path("qemu-system-x86_64");
     let mut qemu_arm = find_in_path("qemu-system-aarch64");
+    let mut ambrosia_firmware_path: Option<String> = None;
+    let mut reims_restore_path: Option<String> = None;
     let mut notes = Vec::new();
 
     if cfg!(target_os = "windows") {
@@ -143,7 +149,12 @@ pub fn probe_vm_runtime() -> VmRuntimeProbe {
                     "--",
                     "bash",
                     "-c",
-                    "test -e /dev/kvm && echo KVM_OK; which qemu-system-x86_64 qemu-system-aarch64 2>/dev/null || true",
+                    "test -e /dev/kvm && echo KVM_OK; \
+                     test -x /opt/opendarwin-vmapple/bin/qemu-system-aarch64 && echo VMAPPLE_QEMU=/opt/opendarwin-vmapple/bin/qemu-system-aarch64; \
+                     test -x /opt/opendarwin-vmapple/bin/qemu-system-x86_64 && echo VMAPPLE_X86=/opt/opendarwin-vmapple/bin/qemu-system-x86_64; \
+                     test -f /opt/opendarwin-vmapple/bin/ambrosia-0.1.3.bin && echo AMBROSIA=/opt/opendarwin-vmapple/bin/ambrosia-0.1.3.bin; \
+                     test -x /opt/opendarwin-vmapple/bin/reims-restore && echo RESTORE=/opt/opendarwin-vmapple/bin/reims-restore; \
+                     which qemu-system-x86_64 qemu-system-aarch64 2>/dev/null || true",
                 ],
             ) {
                 let txt = String::from_utf8_lossy(&out.stdout);
@@ -152,14 +163,26 @@ pub fn probe_vm_runtime() -> VmRuntimeProbe {
                 }
                 for line in txt.lines() {
                     let l = line.trim();
-                    if l.ends_with("qemu-system-x86_64") && qemu_x86.is_none() {
+                    if let Some(p) = l.strip_prefix("VMAPPLE_QEMU=") {
+                        qemu_arm = Some(format!("wsl:{}", p));
+                    } else if let Some(p) = l.strip_prefix("VMAPPLE_X86=") {
+                        qemu_x86 = Some(format!("wsl:{}", p));
+                    } else if let Some(p) = l.strip_prefix("AMBROSIA=") {
+                        ambrosia_firmware_path = Some(format!("wsl:{}", p));
+                    } else if let Some(p) = l.strip_prefix("RESTORE=") {
+                        reims_restore_path = Some(format!("wsl:{}", p));
+                    } else if l.ends_with("qemu-system-x86_64") && qemu_x86.is_none() {
                         qemu_x86 = Some(format!("wsl:{}", l));
-                    }
-                    if l.ends_with("qemu-system-aarch64") && qemu_arm.is_none() {
+                    } else if l.ends_with("qemu-system-aarch64") && qemu_arm.is_none() {
                         qemu_arm = Some(format!("wsl:{}", l));
                     }
                 }
             }
+        }
+        has_vmapple_toolchain =
+            qemu_arm.is_some() && ambrosia_firmware_path.is_some() && reims_restore_path.is_some();
+        if has_vmapple_toolchain {
+            notes.push("Golden Gate vmapple TCG toolchain READY in WSL2 (qemu-system-aarch64 11.1.90 + Ambrosia 0.1.3 + reims-restore)!".to_string());
         }
         if has_wsl2_kvm {
             notes.push("WSL2 nested /dev/kvm is active! Hardware-accelerated x86_64 macOS KVM VMs can run natively on this Intel Windows host.".to_string());
@@ -167,12 +190,23 @@ pub fn probe_vm_runtime() -> VmRuntimeProbe {
             notes.push("WSL2 detected; enable nestedVirtualization=true in %USERPROFILE%\\.wslconfig for /dev/kvm acceleration.".to_string());
         }
         if qemu_x86.is_none() || qemu_arm.is_none() {
-            notes.push("Install QEMU inside WSL2 Ubuntu with: sudo apt update && sudo apt install -y qemu-system-x86 qemu-system-arm qemu-utils ovmf qemu-efi-aarch64".to_string());
+            notes.push("Install QEMU inside WSL2 Ubuntu or build the OpenDarwinBoot vmapple TCG toolchain in /opt/opendarwin-vmapple.".to_string());
         }
     } else if cfg!(target_os = "macos") {
         has_native_kvm = false;
         notes.push("macOS host detected: Hypervisor.framework (hvf) / Virtualization.framework / QEMU vmapple supported.".to_string());
     } else {
+        if Path::new("/opt/opendarwin-vmapple/bin/qemu-system-aarch64").exists() {
+            qemu_arm = Some("/opt/opendarwin-vmapple/bin/qemu-system-aarch64".to_string());
+        }
+        if Path::new("/opt/opendarwin-vmapple/bin/ambrosia-0.1.3.bin").exists() {
+            ambrosia_firmware_path = Some("/opt/opendarwin-vmapple/bin/ambrosia-0.1.3.bin".to_string());
+        }
+        if Path::new("/opt/opendarwin-vmapple/bin/reims-restore").exists() {
+            reims_restore_path = Some("/opt/opendarwin-vmapple/bin/reims-restore".to_string());
+        }
+        has_vmapple_toolchain =
+            qemu_arm.is_some() && ambrosia_firmware_path.is_some() && reims_restore_path.is_some();
         notes.push(if has_native_kvm {
             "Linux /dev/kvm is available for hardware-accelerated x86_64 macOS VMs.".to_string()
         } else {
@@ -200,8 +234,11 @@ pub fn probe_vm_runtime() -> VmRuntimeProbe {
         has_wsl2,
         has_wsl2_kvm,
         has_native_kvm,
+        has_vmapple_toolchain,
         qemu_x86_path: qemu_x86,
         qemu_aarch64_path: qemu_arm,
+        ambrosia_firmware_path,
+        reims_restore_path,
         recommended_x86_backend,
         recommended_macos27_backend,
         notes,
@@ -266,43 +303,59 @@ qm set "$VMID" --sata2 "$STORAGE:{disk},cache=unsafe,discard=on,ssd=1"
             let body = format!(
                 r#"#!/usr/bin/env bash
 set -euo pipefail
-# OpenDarwinBoot — macOS 27 Golden Gate (26B131) ARM64 / vmapple Research Harness
-# Runs on Intel/AMD x86_64 hosts via QEMU aarch64 TCG emulation for early iBoot / kernelcache bring-up.
+# OpenDarwinBoot — macOS 27.2.1 Golden Gate (26B131) ARM64 vmapple TCG Launcher
+# Boots Apple Silicon-only macOS 27 on Intel/AMD x86_64 hosts via QEMU vmapple + Ambrosia 0.1.3!
 
-LAB_DIR="${{LAB_DIR:-$(dirname "$0")/macos27_artifacts}}"
-KERNEL_MACHO="$LAB_DIR/kernelcache.release.vma2.macho"
-DTB_RAW="$LAB_DIR/DeviceTree.vma2macosap.raw"
-DISK_IMG="${{DISK_IMG:-$(dirname "$0")/{name}.qcow2}}"
+TOOL_DIR="${{TOOL_DIR:-/opt/opendarwin-vmapple/bin}}"
+QEMU="${{QEMU:-$TOOL_DIR/qemu-system-aarch64}}"
+AMBROSIA="${{AMBROSIA:-$TOOL_DIR/ambrosia-0.1.3.bin}}"
+VM_DIR="${{VM_DIR:-/opt/opendarwin-vmapple/vms/{name}}}"
+SSH_PORT="${{SSH_PORT:-10022}}"
+SERIAL_LOG="${{SERIAL_LOG:-$VM_DIR/serial.log}}"
 
-if ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
-  echo "ERROR: qemu-system-aarch64 not found. Install in WSL2/Linux:"
-  echo "  sudo apt update && sudo apt install -y qemu-system-arm qemu-utils qemu-efi-aarch64"
+if [ ! -x "$QEMU" ]; then
+  echo "ERROR: vmapple qemu-system-aarch64 not found at $QEMU"
+  exit 1
+fi
+if [ ! -f "$AMBROSIA" ]; then
+  echo "ERROR: Ambrosia firmware not found at $AMBROSIA"
+  exit 1
+fi
+if [ ! -f "$VM_DIR/disk.img" ] || [ ! -f "$VM_DIR/aux.img.trimmed" ]; then
+  echo "ERROR: Restored Golden Gate disk.img / aux.img.trimmed missing in $VM_DIR."
+  echo "Run: $TOOL_DIR/reims-restore restore --disk-gib {disk} /opt/opendarwin-vmapple/ipsw/UniversalMac_27.2.1_26B131_Restore.ipsw $VM_DIR"
   exit 1
 fi
 
-if [ ! -f "$DISK_IMG" ]; then
-  qemu-img create -f qcow2 "$DISK_IMG" {disk}G
+ECID="${{ECID:-$(cat "$VM_DIR/ecid" 2>/dev/null || true)}}"
+if [ -z "$ECID" ]; then
+  echo "ERROR: ECID not found in $VM_DIR/ecid (or pass ECID=0x...)"
+  exit 1
 fi
 
-echo "[*] Checking extracted macOS 27.2.1 (26B131) VirtualMac2,1 artifacts in $LAB_DIR..."
-ls -lh "$LAB_DIR" || true
+EXTRA_ARGS=()
+if [ -f "$VM_DIR/config.cpio" ]; then
+  EXTRA_ARGS+=(-device "loader,file=$VM_DIR/config.cpio,addr=0x120000000,force-raw=on")
+fi
 
-# Note: Upstream QEMU vmapple requires Apple AVPBooter + PAC hvc#0 hypercall handling.
-# This harness launches QEMU aarch64 TCG with GICv3 + VirtIO + serial console for kernel/iBoot debugging
-# and attaches GDB stub on tcp::1234 (-s) so OpenDarwinBoot engineers can step early arm64e boot!
-exec qemu-system-aarch64 \
-  -machine virt,gic-version=3,virtualization=on \
+echo "[*] Booting macOS 27.2.1 Golden Gate ($VM_DIR, ECID=$ECID, {cores} vCPUs, {mem} MiB RAM, SSH localhost:$SSH_PORT)..."
+exec "$QEMU" \
   -accel tcg,thread=multi \
-  -cpu max,pauth-impdef=on \
-  -smp {cores} \
-  -m {mem}M \
-  -bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd \
-  -drive if=none,id=hd0,file="$DISK_IMG",format=qcow2 \
-  -device virtio-blk-pci,drive=hd0 \
-  -netdev user,id=net0,hostfwd=tcp::2227-:22 \
-  -device virtio-net-pci,netdev=net0 \
-  -serial mon:stdio \
-  -s
+  -M "vmapple,uuid=$ECID" \
+  -m "{mem}M" \
+  -smp "{cores}" \
+  -bios "$AMBROSIA" \
+  -drive "file=$VM_DIR/aux.img.trimmed,if=pflash,format=raw" \
+  -drive "file=$VM_DIR/disk.img,if=pflash,format=raw" \
+  -drive "file=$VM_DIR/aux.img.trimmed,if=none,id=aux,format=raw" \
+  -drive "file=$VM_DIR/disk.img,if=none,id=root,format=raw" \
+  -device vmapple-virtio-blk-pci,variant=aux,drive=aux \
+  -device vmapple-virtio-blk-pci,variant=root,drive=root \
+  -netdev "user,id=net0,ipv6=off,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
+  -device virtio-net-pci,netdev=net0,romfile= \
+  -display none \
+  -serial "file:$SERIAL_LOG" \
+  "${{EXTRA_ARGS[@]}}"
 "#,
                 name = req.vm_name,
                 disk = req.disk_gb,
@@ -507,10 +560,11 @@ impl Read for RemoteRangeReader {
             .set("Range", &range)
             .call()
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+        let req_len = (end - self.pos + 1) as usize;
         let mut r = resp.into_reader();
         let mut total = 0usize;
-        while total < (end - self.pos + 1) as usize {
-            let n = r.read(&mut buf[total..])?;
+        while total < req_len {
+            let n = r.read(&mut buf[total..req_len])?;
             if n == 0 {
                 break;
             }
@@ -549,19 +603,16 @@ pub fn extract_and_analyze_macos27(
     std::fs::create_dir_all(out_dir)?;
     let reader = RemoteRangeReader::new(ipsw_url)?;
     let total_bytes = reader.size;
-    let mut zip = zip::ZipArchive::new(reader)
+    let buffered = std::io::BufReader::with_capacity(512 * 1024, reader);
+    let mut zip = zip::ZipArchive::new(buffered)
         .context("Failed to parse remote IPSW ZIP central directory via HTTP Range")?;
     let total_entries = zip.len();
 
-    let mut vma2_entries = Vec::new();
-    for i in 0..total_entries {
-        if let Ok(entry) = zip.by_index_raw(i) {
-            let name = entry.name().to_string();
-            if name.to_ascii_lowercase().contains("vma2") {
-                vma2_entries.push(name);
-            }
-        }
-    }
+    let vma2_entries: Vec<String> = zip
+        .file_names()
+        .filter(|name| name.to_ascii_lowercase().contains("vma2"))
+        .map(|s| s.to_string())
+        .collect();
 
     let mut extracted_files = Vec::new();
     let mut kernel_im4p_path = None;
@@ -657,6 +708,79 @@ pub fn extract_and_analyze_macos27(
         kernelcache_analysis,
         x86_porting_summary,
     })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MacOS27VmStatus {
+    pub vm_dir: String,
+    pub disk_exists: bool,
+    pub aux_exists: bool,
+    pub config_cpio_exists: bool,
+    pub ecid: Option<String>,
+    pub qemu_running: bool,
+    pub ssh_port_open: bool,
+    pub serial_tail: Vec<String>,
+}
+
+/// Inspect the live state of a macOS 27 Golden Gate (`vmapple` + `Ambrosia`) VM inside WSL2/Linux.
+pub fn inspect_macos27_vm_status(vm_dir: &str, ssh_port: u16) -> MacOS27VmStatus {
+    let sh = format!(
+        "test -f {vm_dir}/disk.img && echo DISK=1 || echo DISK=0; \
+         test -f {vm_dir}/aux.img.trimmed && echo AUX=1 || echo AUX=0; \
+         test -f {vm_dir}/config.cpio && echo CPIO=1 || echo CPIO=0; \
+         test -f {vm_dir}/ecid && printf 'ECID=%s\\n' $(cat {vm_dir}/ecid); \
+         (pgrep -x qemu-system-aar >/dev/null 2>&1 || systemctl is-active --quiet opendarwin-macos27.service) && echo QEMU=1 || echo QEMU=0; \
+         timeout 1 bash -c 'cat < /dev/null > /dev/tcp/127.0.0.1/{ssh_port}' >/dev/null 2>&1 && echo SSH=1 || echo SSH=0; \
+         if test -f {vm_dir}/serial.log; then echo ===SERIAL===; tail -n 25 {vm_dir}/serial.log | tr -cd '\\11\\12\\40-\\176'; fi"
+    );
+
+    let out = if cfg!(target_os = "windows") {
+        hidden_cmd("wsl", &["-d", "Ubuntu", "-u", "root", "--", "bash", "-c", &sh])
+    } else {
+        hidden_cmd("bash", &["-c", &sh])
+    };
+
+    let mut st = MacOS27VmStatus {
+        vm_dir: vm_dir.to_string(),
+        disk_exists: false,
+        aux_exists: false,
+        config_cpio_exists: false,
+        ecid: None,
+        qemu_running: false,
+        ssh_port_open: false,
+        serial_tail: Vec::new(),
+    };
+
+    if let Some(o) = out {
+        let txt = String::from_utf8_lossy(&o.stdout);
+        let mut in_serial = false;
+        for line in txt.lines() {
+            if line == "===SERIAL===" {
+                in_serial = true;
+                continue;
+            }
+            if in_serial {
+                st.serial_tail.push(line.to_string());
+                continue;
+            }
+            if line == "DISK=1" {
+                st.disk_exists = true;
+            } else if line == "AUX=1" {
+                st.aux_exists = true;
+            } else if line == "CPIO=1" {
+                st.config_cpio_exists = true;
+            } else if let Some(e) = line.strip_prefix("ECID=") {
+                if !e.trim().is_empty() {
+                    st.ecid = Some(e.trim().to_string());
+                }
+            } else if line == "QEMU=1" {
+                st.qemu_running = true;
+            } else if line == "SSH=1" {
+                st.ssh_port_open = true;
+            }
+        }
+    }
+    st
 }
 
 #[cfg(test)]

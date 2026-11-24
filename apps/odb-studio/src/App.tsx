@@ -91,11 +91,25 @@ interface VmRuntimeProbe {
   has_wsl2: boolean;
   has_wsl2_kvm: boolean;
   has_native_kvm: boolean;
+  has_vmapple_toolchain: boolean;
   qemu_x86_path?: string | null;
   qemu_aarch64_path?: string | null;
+  ambrosia_firmware_path?: string | null;
+  reims_restore_path?: string | null;
   recommended_x86_backend: string;
   recommended_macos27_backend: string;
   notes: string[];
+}
+
+interface MacOS27VmStatus {
+  vm_dir: string;
+  disk_exists: boolean;
+  aux_exists: boolean;
+  config_cpio_exists: boolean;
+  ecid?: string | null;
+  qemu_running: boolean;
+  ssh_port_open: boolean;
+  serial_tail: string[];
 }
 
 interface MacOS27ExtractSummary {
@@ -137,9 +151,10 @@ export default function App() {
   const [signIdent, setSignIdent] = useState("org.opendarwinboot.signed");
   const [flashPct, setFlashPct] = useState<number | null>(null);
   const [vmProbe, setVmProbe] = useState<VmRuntimeProbe | null>(null);
-  const [vmBackend, setVmBackend] = useState("wsl2-kvm-x86");
-  const [vmName, setVmName] = useState("opendarwin-macos");
+  const [vmBackend, setVmBackend] = useState("qemu-arm64-macos27");
+  const [vmName, setVmName] = useState("macos27-goldengate");
   const [mac27Summary, setMac27Summary] = useState<MacOS27ExtractSummary | null>(null);
+  const [mac27Status, setMac27Status] = useState<MacOS27VmStatus | null>(null);
 
   const [confirmModal, setConfirmModal] = useState<PendingConfirm | null>(null);
   const [typedConfirm, setTypedConfirm] = useState("");
@@ -523,6 +538,31 @@ export default function App() {
     }
   }
 
+  async function runCheckMacos27Vm() {
+    setBusy(true);
+    try {
+      const st = await invoke<MacOS27VmStatus>("cmd_macos27_vm_status", {
+        vmDir: null,
+        sshPort: 10022,
+      });
+      setMac27Status(st);
+      appendLog(JSON.stringify(st, null, 2));
+      setStatusLine(
+        st.qemu_running
+          ? `macOS 27 Golden Gate VM is RUNNING (SSH=${st.ssh_port_open ? "Ready" : "Booting"})`
+          : st.disk_exists
+          ? "macOS 27 Golden Gate VM disk restored and ready to boot."
+          : "macOS 27 Golden Gate VM not restored yet."
+      );
+    } catch (e) {
+      const err = `Error: ${String(e)}`;
+      setStatusLine(err);
+      appendLog(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const confirmDisabled =
     confirmModal?.requireTypedPhrase !== undefined &&
     typedConfirm.trim().toUpperCase() !== confirmModal.requireTypedPhrase;
@@ -805,10 +845,13 @@ export default function App() {
               <h3>OpenDarwinBoot VM Branch (WSL2 KVM, Proxmox VE &amp; macOS 27 ARM64 Research)</h3>
               <div className="row" style={{ marginBottom: 12 }}>
                 <button className="btn secondary" onClick={runVmProbe} disabled={busy}>
-                  1. Probe Host Hypervisor (KVM / WSL2 / QEMU)
+                  1. Probe Host Hypervisor (KVM / WSL2 / vmapple)
                 </button>
                 <button className="btn" onClick={runAnalyzeMacos27} disabled={busy}>
                   2. Extract &amp; Analyze macOS 27.2.1 Kernel (~24 MB)
+                </button>
+                <button className="btn secondary" onClick={runCheckMacos27Vm} disabled={busy}>
+                  3. Inspect Live Golden Gate VM
                 </button>
               </div>
               <div className="row" style={{ marginBottom: 10 }}>
@@ -819,24 +862,43 @@ export default function App() {
                   placeholder="VM name"
                 />
                 <select value={vmBackend} onChange={(e) => setVmBackend(e.target.value)}>
+                  <option value="qemu-arm64-macos27">macOS 27 Golden Gate ARM64 (vmapple TCG + Ambrosia)</option>
                   <option value="wsl2-kvm-x86">WSL2 / Linux KVM x86_64 (Monterey–Tahoe 26)</option>
                   <option value="proxmox-qemu">Proxmox VE Q35 + VFIO Provisioner</option>
-                  <option value="qemu-arm64-macos27">macOS 27 Golden Gate ARM64 / vmapple Research Harness</option>
                 </select>
                 <button className="btn" onClick={runExportVm} disabled={busy}>
-                  3. Export VM Bundle
+                  Export VM Launcher
                 </button>
               </div>
               {vmProbe && (
                 <div style={{ marginTop: 10, fontSize: 13 }}>
+                  <span className={`pill ${vmProbe.has_vmapple_toolchain ? "ok" : "warn"}`}>
+                    vmapple + Ambrosia: {vmProbe.has_vmapple_toolchain ? "READY" : "Not Installed"}
+                  </span>
                   <span className={`pill ${vmProbe.has_wsl2_kvm || vmProbe.has_native_kvm ? "ok" : "warn"}`}>
                     KVM: {vmProbe.has_wsl2_kvm ? "WSL2 /dev/kvm Ready" : vmProbe.has_native_kvm ? "Native /dev/kvm" : "TCG Only"}
                   </span>
-                  <span className="pill">x86 QEMU: {vmProbe.qemu_x86_path ?? "Not installed"}</span>
                   <span className="pill">ARM64 QEMU: {vmProbe.qemu_aarch64_path ?? "Not installed"}</span>
                   {vmProbe.notes.map((n, i) => (
                     <div key={i} style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>• {n}</div>
                   ))}
+                </div>
+              )}
+              {mac27Status && (
+                <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--border)", fontSize: 13 }}>
+                  <span className={`pill ${mac27Status.qemu_running ? "ok" : "warn"}`}>
+                    QEMU: {mac27Status.qemu_running ? "RUNNING" : "Stopped"}
+                  </span>
+                  <span className={`pill ${mac27Status.disk_exists ? "ok" : ""}`}>
+                    Disk: {mac27Status.disk_exists ? "Restored" : "Missing"}
+                  </span>
+                  <span className={`pill ${mac27Status.ssh_port_open ? "ok" : ""}`}>
+                    SSH :10022: {mac27Status.ssh_port_open ? "Open" : "Waiting"}
+                  </span>
+                  {mac27Status.ecid && <span className="pill">ECID: {mac27Status.ecid}</span>}
+                  {mac27Status.serial_tail.length > 0 && (
+                    <pre style={{ marginTop: 8, maxHeight: 160 }}>{mac27Status.serial_tail.join("\n")}</pre>
+                  )}
                 </div>
               )}
             </div>
