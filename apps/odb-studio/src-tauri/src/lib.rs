@@ -958,17 +958,17 @@ async fn cmd_build_complete_installer(
     let allow_mac = allow_macos_drive.unwrap_or(false);
     let app_clone = app.clone();
 
-    let res = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<CompleteInstallerSummary> {
+    let res = tauri::async_runtime::spawn_blocking(move || -> Result<CompleteInstallerSummary, String> {
         let _ = app_clone.emit("odb-status", format!("Step 1/4: Probing host hardware & solving plan for {}...", target_macos));
-        let prof = odb_probe::probe_host()?;
+        let prof = odb_probe::probe_host().map_err(|e| e.to_string())?;
         let fw_dir = efi_out.join("firmware_tables");
         let detected_lpc = odb_probe::dump_firmware_tables(&fw_dir)
             .ok()
             .and_then(|s| s.dsdt_detected_lpc_scope);
-        let plan = odb_solver::solve_build_plan(&prof, cat.as_deref(), &target_macos)?;
+        let plan = odb_solver::solve_build_plan(&prof, cat.as_deref(), &target_macos).map_err(|e| e.to_string())?;
 
         let _ = app_clone.emit("odb-status", format!("Step 2/4: Synthesizing OpenCore 1.0.8 EFI ({}) & running ocvalidate...", plan.recommended_smbios));
-        odb_synth::synthesize_efi_bundle(&plan, detected_lpc.as_deref(), &efi_out, Some(&cache_dir))?;
+        odb_synth::synthesize_efi_bundle(&plan, detected_lpc.as_deref(), &efi_out, Some(&cache_dir)).map_err(|e| e.to_string())?;
 
         let mut vm_gpu_done = false;
         if include_vm_gpu_kexts {
@@ -981,14 +981,14 @@ async fn cmd_build_complete_installer(
         if include_recovery {
             let slug = target_macos.split('-').next().unwrap_or("sonoma").to_string();
             let _ = app_clone.emit("odb-status", format!("Step 3/4: Fetching & SHA-256 verifying Apple macOS {} Recovery (~700 MB)...", slug));
-            odb_fetch::fetch_and_verify_recovery(&slug, &recovery_dir)?;
+            odb_fetch::fetch_and_verify_recovery(&slug, &recovery_dir).map_err(|e| e.to_string())?;
             rec_opt = Some(recovery_dir.clone());
         } else if recovery_dir.join("BaseSystem.dmg").exists() || recovery_dir.join("RecoveryImage.dmg").exists() {
             rec_opt = Some(recovery_dir.clone());
         }
 
         if let Some(parent) = img_out.parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let _ = app_clone.emit("odb-status", format!("Step 4/4: Building bootable UEFI GPT image at {}...", img_out.display()));
         let img_summary = odb_flash::build_bootable_gpt_image(
@@ -997,7 +997,8 @@ async fn cmd_build_complete_installer(
             rec_opt.as_deref(),
             256,
             800,
-        )?;
+        )
+        .map_err(|e| e.to_string())?;
         // Also keep workspace studio_opendarwin.img updated if exported to Desktop/custom path
         let ws_img = ws.join("studio_opendarwin.img");
         if img_out != ws_img {
@@ -1014,7 +1015,8 @@ async fn cmd_build_complete_installer(
                     "flash-progress",
                     serde_json::json!({ "done": done, "total": total, "pct": pct }),
                 );
-            })?;
+            })
+            .map_err(|e| e.to_string())?;
             flashed_device = Some(flash_res.device_path);
             verified_flash = Some(flash_res.verified_ok);
         }
@@ -1034,8 +1036,7 @@ async fn cmd_build_complete_installer(
         })
     })
     .await
-    .map_err(|e| format!("Task join error: {}", e))?
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| format!("Task join error: {}", e))??;
 
     let _ = app.emit(
         "odb-status",
