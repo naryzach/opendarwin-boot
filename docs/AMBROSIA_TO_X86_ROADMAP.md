@@ -68,4 +68,25 @@ Because Apple removed `x86_64` slices after `macOS 26.6.2 Tahoe (25G83)`, moving
    - Forward-port Darwin OSS `xnu` (`x86_64`) by adding macOS 27's new BSD syscalls, Mach traps, `LC_BUILD_VERSION` (`27.0`) loader acceptance, and IOKit KPI exports, booting natively on Intel/AMD CPUs via OpenCore (`q35` or bare metal).
 3. **Userspace Layer (Eliminating Full-System ARM64 Emulation):**
    - **Hybrid `dyld_shared_cache` Shim (Fastest Native Path):** Pair native `x86_64` XNU 27 + `macOS 26.6.2`'s `x86_64` `dyld_shared_cache` with a `dyld` interpose library providing macOS 27's new framework symbols so `WindowServer`, `Metal`, `AppKit`, and system daemons execute 100% natively on Intel `x86_64`.
-   - **User-Mode `arm64e -> x86_64` Binary Lifter ("Rosetta-Inverted"):** For strictly `arm64e`-only macOS 27 apps/frameworks, intercept `execve`/`dlopen` in `x86_64` XNU/dyld and JIT-translate only user-mode `arm64e` instructions while keeping kernel, APFS, networking, interrupts, and Metal/Vulkan GPU execution 100% native `x86_64`.
+## 4. Live Ground-Truth Progress Implemented in `odb-x86port` & `drivers/xnu-27-x86`
+
+Using our new pure-Rust [`crates/odb-x86port`](../crates/odb-x86port/) engine directly against the unpacked `macOS 26.6.2 Tahoe (xnu-12377)` and `macOS 27.2.1 Golden Gate (xnu-13432)` `MH_FILESET` kernelcaches and `x86_64 ReimsGraphics.kext`:
+
+### Live Measured XNU KPI Continuity (`docs/MACOS27_XNU_KPI_DELTA.json`)
+- **Common Exported `com.apple.kernel` Symbols:** **`6,872` / `6,929` (`99.2%` verbatim continuity!)**
+- **Removed Symbols:** Only **`2`** (`_ecc_log_memory_error`, `_ecc_log_memory_error_delayed` — replaced by `_ecc_log_memory_error_ue`, `_ecc_panic_non_acc`).
+- **Added Symbols in macOS 27 (`+57` total):**
+  - `bsd/syscall` (`9`): `_proc_coalitionids`, `_proc_getcdhash_with_length`, `_proc_is_strict_content_protection`, `_vfs_context_allows_unmunged_atime`, `_vfs_context_ignores_content_protection`, `_vfs_context_is_strict_content_protection`, `_vfs_exclave_get_vnode_by_skref`, `_vnode_isauthfs`, `_vnodeop_desc_name`
+  - `iokit/cpp` (`17`): `IOPlatformExpert::setInterruptWakes`, `IOServiceStateNotificationEventSource`, `IOPerfControlClient::workCanSubmit`, `OSUnserializeXML` / `OSSerialize` overloads
+  - `security/amfi` (`4`): `_image4_v2_load_local_policy`, `_mac_iokit_check_register_service`, `_mac_iokit_check_send_isp_command`, `_mac_iokit_check_start_service`
+  - `mach/vm` (`2`): `_mach_vm_protect_external`, `_task_get_sanitizer_config`
+  - `core/other` (`25`): `_image4_v2_evaluate`, `_image4_v2_interface_register`, `_exclaves_exsurfaceroot_*`, `_ifnet_enable_synchronous_input`, etc.
+- **Ambrosia-Style C++ Vtable Handover Targets Extracted:** `20` graphics/PCI vtables (`__ZTV11IOPCIDevice`, `__ZTV13IOAccelerator`, `__ZTV16IOGraphicsDevice`, `__ZTV19IOMobileFramebuffer`, `__ZTV25IOMobileFramebufferLegacy`, `__ZTV26IOMobileFramebufferService`, etc.).
+
+### Live `Ambrosia-x86` GPU Kext Preflight (`x86_64 ReimsGraphics.kext`)
+- **KPI Symbol Resolution vs `macOS 27.2.1` Kernel:** **`520` / `525` (`99.05%`)** resolve verbatim! The only 5 unmatched symbols (`_IOLockSleep*_darwin14`, `_mp_rendezvous_no_intrs`, `_real_ncpus`) are standard `x86_64`-only XNU symbols already present in Intel `xnu`!
+
+### Working Code & Kits Delivered
+1. `crates/odb-x86port`: `x86-diff-kc`, `x86-preflight-kext`, `x86-audit-disk`, `x86-rewrite-buildver` (pure-Rust `LC_BUILD_VERSION` rewriter + SHA-256 ad-hoc re-signer), and `x86-generate-kit`.
+2. `drivers/xnu-27-x86/`: Compilable `libodb_compat27_x86.c` (`DYLD_INTERPOSE` version & API shim), `odb_xnu27_x86_shim.c` (implementing the measured BSD/VFS/Image4/Security KPI stubs), `xnu27-x86-opencore-patches.plist`, and `Makefile`.
+

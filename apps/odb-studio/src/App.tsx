@@ -214,6 +214,42 @@ interface MacOS27ExtractSummary {
   x86_porting_summary: string[];
 }
 
+interface SymbolCategoryCount {
+  category: string;
+  count: number;
+  sample_symbols: string[];
+}
+
+interface KernelDeltaReport {
+  common_kext_count: number;
+  added_kexts: string[];
+  removed_kexts: string[];
+  common_kernel_symbols: number;
+  added_kernel_symbol_count: number;
+  removed_kernel_symbol_count: number;
+  added_by_category: SymbolCategoryCount[];
+  ambrosia_vtable_targets: string[];
+  porting_readiness_notes: string[];
+}
+
+interface KextPreflightReport {
+  bundle_name: string;
+  selected_slice: string;
+  imported_symbol_count: number;
+  exported_symbol_count: number;
+  resolved_against_kernel: number;
+  exported_vtables: string[];
+  imported_vtables: string[];
+  opencore_kernel_add_plist: string;
+  ambrosia_x86_notes: string[];
+}
+
+interface Xnu27KitSummary {
+  output_dir: string;
+  generated_files: string[];
+  next_steps: string[];
+}
+
 interface PendingConfirm {
   severity: "danger" | "warn";
   title: string;
@@ -344,6 +380,10 @@ export default function App() {
   const [signIdent, setSignIdent] = useState("org.opendarwinboot.signed");
   const [ambrosiaSummary, setAmbrosiaSummary] = useState<AmbrosiaUnpackSummary | null>(null);
   const [mac27Summary, setMac27Summary] = useState<MacOS27ExtractSummary | null>(null);
+  const [kcDelta, setKcDelta] = useState<KernelDeltaReport | null>(null);
+  const [kextPreflight, setKextPreflight] = useState<KextPreflightReport | null>(null);
+  const [xnuKit, setXnuKit] = useState<Xnu27KitSummary | null>(null);
+  const [preflightKextPath, setPreflightKextPath] = useState("");
   const [exportBackend, setExportBackend] = useState("proxmox-qemu");
 
   // Confirmation modal
@@ -950,6 +990,47 @@ export default function App() {
     }
   }
 
+  async function runX86DiffKc() {
+    setBusy(true);
+    try {
+      setKcDelta(await invoke<KernelDeltaReport>("cmd_x86_diff_kc", { baselinePath: null, targetPath: null }));
+    } catch (e) {
+      setStatusLine(String(e));
+      appendLog(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runX86PreflightKext() {
+    setBusy(true);
+    try {
+      setKextPreflight(
+        await invoke<KextPreflightReport>("cmd_x86_preflight_kext", {
+          kextPath: preflightKextPath.trim() || null,
+          kernelcachePath: null,
+        })
+      );
+    } catch (e) {
+      setStatusLine(String(e));
+      appendLog(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runX86GenerateKit() {
+    setBusy(true);
+    try {
+      setXnuKit(await invoke<Xnu27KitSummary>("cmd_x86_generate_kit", { outputDir: null }));
+    } catch (e) {
+      setStatusLine(String(e));
+      appendLog(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const isBrowsingApfs = browseResult?.filesystem_kind?.startsWith("APFS") ?? false;
   const filteredEntries = (browseResult?.entries ?? [])
     .filter((e) => !fsFilter.trim() || e.name.toLowerCase().includes(fsFilter.trim().toLowerCase()))
@@ -1493,6 +1574,76 @@ export default function App() {
                     {mac27Summary.x86_porting_summary.map((l, i) => (
                       <div key={i} style={{ marginTop: 4 }}>• {l}</div>
                     ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="card">
+                <h2>Ambrosia → Intel/AMD x86_64 Bring-Up Engine (odb-x86port)</h2>
+                <p className="subtitle">
+                  Diffs XNU 26.6.2 vs 27.2.1 exported KPI symbols, runs Ambrosia-x86 kext symbol/vtable preflighting (ReimsGraphics / Graft / NVDATuring), and generates the xnu-27-x86 forward-port &amp; DYLD_INTERPOSE compatibility kit.
+                </p>
+                <div className="row" style={{ marginBottom: 10 }}>
+                  <button className="btn" onClick={runX86DiffKc} disabled={busy}>
+                    1. Diff XNU 26.6.2 vs 27.2.1 KPI Symbols
+                  </button>
+                  <button className="btn secondary" onClick={runX86PreflightKext} disabled={busy}>
+                    2. Preflight x86_64 GPU Kext
+                  </button>
+                  <button className="btn secondary" onClick={runX86GenerateKit} disabled={busy}>
+                    3. Generate xnu-27-x86 Shim Kit
+                  </button>
+                </div>
+                <div className="field" style={{ marginBottom: 10 }}>
+                  <label>Optional Kext Bundle Path for Preflight (defaults to x86_64 ReimsGraphics.kext)</label>
+                  <input
+                    value={preflightKextPath}
+                    onChange={(e) => setPreflightKextPath(e.target.value)}
+                    placeholder="Leave blank to preflight staged x86_64 ReimsGraphics.kext"
+                  />
+                </div>
+
+                {kcDelta && (
+                  <div style={{ marginTop: 12, fontSize: 12.5 }}>
+                    <div style={{ marginBottom: 6 }}>
+                      <span className="pill ok">Common KPIs: {kcDelta.common_kernel_symbols}</span>
+                      <span className="pill warn">+{kcDelta.added_kernel_symbol_count} Added in macOS 27</span>
+                      <span className="pill danger">-{kcDelta.removed_kernel_symbol_count} Removed</span>
+                      <span className="pill mac">{kcDelta.ambrosia_vtable_targets.length} Vtable Handover Targets</span>
+                    </div>
+                    {kcDelta.porting_readiness_notes.map((n, i) => (
+                      <div key={i} style={{ marginTop: 3 }}>• {n}</div>
+                    ))}
+                    <div style={{ marginTop: 8 }}>
+                      {kcDelta.added_by_category.map((cat) => (
+                        <div key={cat.category} style={{ marginTop: 4, color: "var(--muted)" }}>
+                          <strong>{cat.category} ({cat.count}):</strong> {cat.sample_symbols.slice(0, 5).join(", ")}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {kextPreflight && (
+                  <div style={{ marginTop: 12, fontSize: 12.5, borderTop: "1px solid var(--border)", paddingTop: 10 }}>
+                    <div style={{ marginBottom: 6 }}>
+                      <strong>{kextPreflight.bundle_name}</strong>{" "}
+                      <span className="pill ok">{kextPreflight.selected_slice}</span>
+                      <span className="pill">{kextPreflight.imported_symbol_count} Imports</span>
+                      <span className="pill ok">{kextPreflight.resolved_against_kernel} Resolved in macOS 27 KC</span>
+                    </div>
+                    {kextPreflight.ambrosia_x86_notes.map((n, i) => (
+                      <div key={i} style={{ color: "var(--muted)" }}>• {n}</div>
+                    ))}
+                    <pre style={{ marginTop: 8, maxHeight: 150 }}>{kextPreflight.opencore_kernel_add_plist}</pre>
+                  </div>
+                )}
+
+                {xnuKit && (
+                  <div className="alert-bar ok" style={{ marginTop: 12, marginBottom: 0 }}>
+                    <div>
+                      <strong>Generated xnu-27-x86 Kit:</strong> <code>{xnuKit.output_dir}</code> ({xnuKit.generated_files.length} files)
+                    </div>
                   </div>
                 )}
               </div>

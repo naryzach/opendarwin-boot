@@ -1,0 +1,141 @@
+﻿{
+  "baseline": {
+    "path": "build/macos26_lab/kernelcache.release.vma2.macho",
+    "cpu_type": "arm64e",
+    "fileset_count": 219,
+    "minos": "0.0.0",
+    "sdk": "0.0.0",
+    "kernel_exported_symbols": 6874,
+    "kernel_vtables": 4701,
+    "total_fileset_symbols": 104966
+  },
+  "target": {
+    "path": "build/macos27_lab/kernelcache.release.vma2.macho",
+    "cpu_type": "arm64e",
+    "fileset_count": 216,
+    "minos": "0.0.0",
+    "sdk": "0.0.0",
+    "kernel_exported_symbols": 6929,
+    "kernel_vtables": 4875,
+    "total_fileset_symbols": 108255
+  },
+  "common_kext_count": 213,
+  "added_kexts": [
+    "com.apple.driver.AFKHIDTBDevice",
+    "com.apple.driver.AppleFirmwareKit",
+    "com.apple.security.Image4"
+  ],
+  "removed_kexts": [
+    "com.apple.filesystems.afpfs",
+    "com.apple.filesystems.exfat",
+    "com.apple.filesystems.hfs.encodings.kext",
+    "com.apple.filesystems.msdosfs",
+    "com.apple.nke.asp_tcp",
+    "com.apple.security.SecureRemotePassword"
+  ],
+  "common_kernel_symbols": 6872,
+  "added_kernel_symbol_count": 57,
+  "removed_kernel_symbol_count": 2,
+  "added_by_category": [
+    {
+      "category": "bsd/syscall",
+      "count": 9,
+      "sample_symbols": [
+        "_proc_coalitionids",
+        "_proc_getcdhash_with_length",
+        "_proc_is_strict_content_protection",
+        "_vfs_context_allows_unmunged_atime",
+        "_vfs_context_ignores_content_protection",
+        "_vfs_context_is_strict_content_protection",
+        "_vfs_exclave_get_vnode_by_skref",
+        "_vnode_isauthfs",
+        "_vnodeop_desc_name"
+      ]
+    },
+    {
+      "category": "core/other",
+      "count": 25,
+      "sample_symbols": [
+        "_cluster_update_range_with_callback",
+        "_csblob_get_cdhash_with_length",
+        "_ecc_log_memory_error_ue",
+        "_ecc_panic_non_acc",
+        "_exclaves_exsurfaceroot_backing_surface_memory_range",
+        "_exclaves_exsurfaceroot_lookup",
+        "_exclaves_exsurfaceroot_surface_memory_range",
+        "_exclaves_exsurfaceroot_surface_usecount_update",
+        "_exclaves_indicator_system_state_change",
+        "_ifnet_enable_synchronous_input",
+        "_image4_v2_evaluate",
+        "_image4_v2_interface_register"
+      ]
+    },
+    {
+      "category": "iokit/cpp",
+      "count": 17,
+      "sample_symbols": [
+        "__Z16OSUnserializeXMLPKcPFPK8OSObjectPvP12OSCollectionPK8OSSymbolS3_ES4_jPP8OSString",
+        "__Z16OSUnserializeXMLPKcPFPK8OSObjectPvP12OSCollectionPK8OSSymbolS3_ES4_jR11OSSharedPtrI8OSStringE",
+        "__Z16OSUnserializeXMLPKcmPFPK8OSObjectPvP12OSCollectionPK8OSSymbolS3_ES4_jPP8OSString",
+        "__Z16OSUnserializeXMLPKcmPFPK8OSObjectPvP12OSCollectionPK8OSSymbolS3_ES4_jR11OSSharedPtrI8OSStringE",
+        "__ZN11OSSerialize18binaryWithCapacityEjjPFPK15OSMetaClassBasePvPS_P12OSCollectionPK8OSSymbolS2_ES3_",
+        "__ZN16IOPlatformExpert17setInterruptWakesEj",
+        "__ZN19IOPerfControlClient13workCanSubmitEP9IOServicePNS_14WorkSubmitArgsE",
+        "__ZN37IOServiceStateNotificationEventSource35serviceStateNotificationEventSourceEP9IOServiceP7OSArrayU13block_pointerFvvE",
+        "__ZN37IOServiceStateNotificationEventSource6enableEv",
+        "__ZN37IOServiceStateNotificationEventSource7disableEv",
+        "__ZN9IOService20CallPlatformFunctionEP8OSStringbP12OSDictionaryPS3_PFiP15OSMetaClassBase5IORPCE",
+        "__ZN9IOService33getSystemStateNotificationServiceEv"
+      ]
+    },
+    {
+      "category": "mach/vm",
+      "count": 2,
+      "sample_symbols": [
+        "_mach_vm_protect_external",
+        "_task_get_sanitizer_config"
+      ]
+    },
+    {
+      "category": "security/amfi",
+      "count": 4,
+      "sample_symbols": [
+        "_image4_v2_load_local_policy",
+        "_mac_iokit_check_register_service",
+        "_mac_iokit_check_send_isp_command",
+        "_mac_iokit_check_start_service"
+      ]
+    }
+  ],
+  "removed_sample": [
+    "_ecc_log_memory_error",
+    "_ecc_log_memory_error_delayed"
+  ],
+  "ambrosia_vtable_targets": [
+    "__ZTV11IOPCIDevice",
+    "__ZTV13IOAccelerator",
+    "__ZTV16IOGraphicsDevice",
+    "__ZTV18IOGraphicsWorkLoop",
+    "__ZTV19IOMobileFramebuffer",
+    "__ZTV24IOGraphicsSystemWorkLoop",
+    "__ZTV25IOMobileFramebufferLegacy",
+    "__ZTV26IOMobileFramebufferService",
+    "__ZTV28IOGraphicsControllerWorkLoop",
+    "__ZTV29IOMobileFramebufferUserClient",
+    "__ZTVN11IOPCIDevice9MetaClassE",
+    "__ZTVN13IOAccelerator9MetaClassE",
+    "__ZTVN16IOGraphicsDevice9MetaClassE",
+    "__ZTVN18IOGraphicsWorkLoop9MetaClassE",
+    "__ZTVN19IOMobileFramebuffer9MetaClassE",
+    "__ZTVN24IOGraphicsSystemWorkLoop9MetaClassE",
+    "__ZTVN25IOMobileFramebufferLegacy9MetaClassE",
+    "__ZTVN26IOMobileFramebufferService9MetaClassE",
+    "__ZTVN28IOGraphicsControllerWorkLoop9MetaClassE",
+    "__ZTVN29IOMobileFramebufferUserClient9MetaClassE"
+  ],
+  "porting_readiness_notes": [
+    "Kext continuity: 213/216 (98.6%) of target fileset kexts already exist in the Intel-supported baseline.",
+    "XNU symbol continuity: 6872/6929 (99.2%) exported kernel symbols match verbatim; 57 new symbols require x86_64 forward-port or odb_xnu27_x86_shim stubs.",
+    "Found 20 Ambrosia-style graphics/PCI C++ vtable targets for Graft.kext / Ambrosia-x86 handover."
+  ]
+}

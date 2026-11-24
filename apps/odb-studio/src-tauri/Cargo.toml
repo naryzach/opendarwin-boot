@@ -1,6 +1,6 @@
 [package]
 name = "odb-studio"
-version = "0.3.0"
+version = "0.3.1"
 description = "OpenDarwinBoot Studio — Universal Hardware Profiler, Driver Builder & Boot Disk Flasher"
 edition = "2021"
 license = "MIT OR GPL-2.0-only"
@@ -21,3 +21,4 @@ odb-fetch = { path = "../../../crates/odb-fetch" }
 odb-flash = { path = "../../../crates/odb-flash" }
 odb-kc = { path = "../../../crates/odb-kc" }
 odb-vm = { path = "../../../crates/odb-vm" }
+odb-x86port = { path = "../../../crates/odb-x86port" }

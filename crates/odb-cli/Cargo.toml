@@ -12,6 +12,7 @@ odb-fetch = { path = "../odb-fetch" }
 odb-flash = { path = "../odb-flash" }
 odb-kc = { path = "../odb-kc" }
 odb-vm = { path = "../odb-vm" }
+odb-x86port = { path = "../odb-x86port" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

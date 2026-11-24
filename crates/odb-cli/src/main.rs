@@ -179,6 +179,45 @@ enum Commands {
         #[arg(long, default_value_t = 10022)]
         ssh_port: u16,
     },
+    /// Diff two unpacked MH_FILESET kernelcaches (e.g. macOS 26.6.2 baseline vs macOS 27.2.1) for x86_64 porting
+    X86DiffKc {
+        #[arg(long)]
+        baseline: PathBuf,
+        #[arg(long)]
+        target: PathBuf,
+    },
+    /// Ambrosia-x86 pre-flight: inspect kext slices, KPI imports, vtable bindings, and OpenCore Kernel.Add entry
+    X86PreflightKext {
+        #[arg(long)]
+        kext: PathBuf,
+        #[arg(long)]
+        kernelcache: Option<PathBuf>,
+    },
+    /// Directly audit a macOS APFS disk image for x86_64 vs arm64e userspace slices & LC_BUILD_VERSION
+    X86AuditDisk {
+        #[arg(long)]
+        image: PathBuf,
+        #[arg(long, default_value_t = 2)]
+        partition: u32,
+    },
+    /// Rewrite Mach-O LC_BUILD_VERSION (minos/sdk) and re-sign with SHA-256 ad-hoc CS_CodeDirectory
+    X86RewriteBuildver {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, default_value = "27.2.1")]
+        minos: String,
+        #[arg(long, default_value = "27.2.0")]
+        sdk: String,
+        #[arg(long, default_value = "org.opendarwinboot.compat27")]
+        identifier: String,
+    },
+    /// Generate the xnu-27-x86 forward-port & DYLD_INTERPOSE compatibility kit
+    X86GenerateKit {
+        #[arg(short, long, default_value = "drivers/xnu-27-x86")]
+        output_dir: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -375,6 +414,38 @@ fn main() -> Result<()> {
         Commands::VmStatus { vm_dir, ssh_port } => {
             let st = odb_vm::inspect_macos27_vm_status(&vm_dir, ssh_port);
             println!("{}", serde_json::to_string_pretty(&st)?);
+        }
+        Commands::X86DiffKc { baseline, target } => {
+            let rep = odb_x86port::diff_kernelcaches(&baseline, &target)?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+        }
+        Commands::X86PreflightKext { kext, kernelcache } => {
+            let rep = odb_x86port::preflight_kext_for_x86(&kext, kernelcache.as_deref())?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+        }
+        Commands::X86AuditDisk { image, partition } => {
+            let rep = odb_x86port::audit_macos_disk_architectures(&image, partition)?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+        }
+        Commands::X86RewriteBuildver {
+            input,
+            output,
+            minos,
+            sdk,
+            identifier,
+        } => {
+            let rep = odb_x86port::rewrite_macho_build_version(
+                &input,
+                &output,
+                &minos,
+                &sdk,
+                &identifier,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+        }
+        Commands::X86GenerateKit { output_dir } => {
+            let rep = odb_x86port::generate_x86_compat27_kit(&output_dir)?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
         }
     }
     Ok(())

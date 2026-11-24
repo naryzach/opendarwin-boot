@@ -13,6 +13,9 @@ use odb_vm::{
     ManagedVm, NativeVmRuntime, UpdateVmConfigRequest, VmExportRequest, VmExportSummary,
     VmLogSnapshot, VmRuntimeProbe,
 };
+use odb_x86port::{
+    DiskArchAuditReport, KernelDeltaReport, KextPreflightReport, Xnu27KitSummary,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager};
@@ -1049,6 +1052,109 @@ async fn cmd_build_complete_installer(
     Ok(res)
 }
 
+#[tauri::command]
+async fn cmd_x86_diff_kc(
+    app: AppHandle,
+    baseline_path: Option<String>,
+    target_path: Option<String>,
+) -> Result<KernelDeltaReport, String> {
+    let base = baseline_path
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("build/macos26_lab/kernelcache.release.vma2.macho"));
+    let targ = target_path
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("build/macos27_lab/kernelcache.release.vma2.macho"));
+    let _ = app.emit(
+        "odb-status",
+        format!("Diffing XNU MH_FILESET KPI symbols: {} vs {}...", base.display(), targ.display()),
+    );
+    let res = tauri::async_runtime::spawn_blocking(move || odb_x86port::diff_kernelcaches(&base, &targ))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "odb-status",
+        format!(
+            "XNU KPI diff complete: {}/{} common symbols (+{} added, -{} removed)",
+            res.common_kernel_symbols,
+            res.target.kernel_exported_symbols,
+            res.added_kernel_symbol_count,
+            res.removed_kernel_symbol_count
+        ),
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+async fn cmd_x86_preflight_kext(
+    app: AppHandle,
+    kext_path: Option<String>,
+    kernelcache_path: Option<String>,
+) -> Result<KextPreflightReport, String> {
+    let ws = default_workspace_root(&app);
+    let kext = kext_path
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| ws.join("runtime/kexts-x86_64/ReimsGraphics.kext"));
+    let kc = kernelcache_path
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            let p = PathBuf::from("build/macos27_lab/kernelcache.release.vma2.macho");
+            if p.exists() { Some(p) } else { None }
+        });
+    let _ = app.emit("odb-status", format!("Ambrosia-x86 preflighting {}...", kext.display()));
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        odb_x86port::preflight_kext_for_x86(&kext, kc.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "odb-status",
+        format!(
+            "Preflight {}: {} slice, {} KPI imports ({} resolved)",
+            res.bundle_name, res.selected_slice, res.imported_symbol_count, res.resolved_against_kernel
+        ),
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+async fn cmd_x86_generate_kit(
+    app: AppHandle,
+    output_dir: Option<String>,
+) -> Result<Xnu27KitSummary, String> {
+    let out = resolve_ws_path(&app, output_dir, "xnu-27-x86-kit");
+    let _ = app.emit("odb-status", format!("Generating xnu-27-x86 forward-port kit in {}...", out.display()));
+    let res = tauri::async_runtime::spawn_blocking(move || odb_x86port::generate_x86_compat27_kit(&out))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("odb-status", format!("Generated {} files in {}", res.generated_files.len(), res.output_dir));
+    Ok(res)
+}
+
+#[tauri::command]
+async fn cmd_x86_audit_disk(
+    app: AppHandle,
+    image_path: Option<String>,
+    partition: Option<u32>,
+) -> Result<DiskArchAuditReport, String> {
+    let ws = default_workspace_root(&app);
+    let img = image_path
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| ws.join("vms/macos27-goldengate/disk.img"));
+    let part = partition.unwrap_or(2);
+    tauri::async_runtime::spawn_blocking(move || odb_x86port::audit_macos_disk_architectures(&img, part))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1057,6 +1163,10 @@ pub fn run() {
             cmd_relaunch_as_admin,
             cmd_default_export_path,
             cmd_build_complete_installer,
+            cmd_x86_diff_kc,
+            cmd_x86_preflight_kext,
+            cmd_x86_generate_kit,
+            cmd_x86_audit_disk,
             cmd_probe_host,
             cmd_dump_firmware,
             cmd_solve_plan,
