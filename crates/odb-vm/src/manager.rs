@@ -44,6 +44,8 @@ pub struct ManagedVm {
     pub config_cpio_path: Option<String>,
     pub ecid: Option<String>,
     pub ssh_port: u16,
+    #[serde(default)]
+    pub extra_qemu_args: Vec<String>,
     pub pid: Option<u32>,
     pub running: bool,
     pub status_note: String,
@@ -352,6 +354,7 @@ pub fn create_managed_vm(workspace_root: &Path, req: &CreateVmRequest) -> Result
         config_cpio_path: req.existing_cpio_path.clone(),
         ecid: req.existing_ecid.clone().or_else(|| Some("0x4f44422700000001".to_string())),
         ssh_port,
+        extra_qemu_args: Vec::new(),
         pid: None,
         running: false,
         status_note,
@@ -589,6 +592,10 @@ pub fn start_managed_vm_gui(workspace_root: &Path, vm_id: &str) -> Result<Manage
         c
     };
 
+    if !vm.extra_qemu_args.is_empty() {
+        cmd.args(&vm.extra_qemu_args);
+    }
+
     let err_file = std::fs::File::create(&stderr_log)?;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -710,6 +717,7 @@ pub fn auto_discover_and_import_vms(workspace_root: &Path) -> Result<Vec<Managed
                     config_cpio_path: cpio,
                     ecid,
                     ssh_port,
+                    extra_qemu_args: Vec::new(),
                     pid: None,
                     running: false,
                     status_note: "Imported restored ARM64 VM (ready for native Vulkan Metal GUI launch).".to_string(),
@@ -748,14 +756,24 @@ fn read_tail_lines(path: &Path, max_lines: usize) -> Vec<String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateVmConfigRequest {
     pub vm_id: String,
+    pub name: Option<String>,
+    pub macos_version: Option<String>,
+    pub arch: Option<String>,
     pub cpu_cores: u32,
     pub memory_mb: u32,
     pub resolution: String,
     pub gpu_mode: String,
+    pub ssh_port: Option<u16>,
     pub boot_img_path: Option<String>,
+    pub disk_path: Option<String>,
+    pub aux_path: Option<String>,
+    pub config_cpio_path: Option<String>,
+    pub ecid: Option<String>,
+    pub extra_qemu_args: Option<String>,
 }
 
-/// Update vCPU count, RAM, display resolution, GPU mode, or boot image for an existing managed VM.
+/// Update full configuration (name, OS, arch, vCPUs, RAM, GPU, resolution, SSH port, disks,
+/// firmware/CPIO paths, ECID, and custom QEMU flags) for an existing managed VM.
 pub fn update_managed_vm_config(
     workspace_root: &Path,
     req: &UpdateVmConfigRequest,
@@ -766,7 +784,22 @@ pub fn update_managed_vm_config(
         .position(|v| v.id == req.vm_id)
         .with_context(|| format!("VM '{}' not found", req.vm_id))?;
     if vms[idx].running {
-        bail!("Stop VM '{}' before changing CPU/RAM/GPU settings.", req.vm_id);
+        bail!("Stop VM '{}' before modifying its configuration.", req.vm_id);
+    }
+    if let Some(ref n) = req.name {
+        if !n.trim().is_empty() {
+            vms[idx].name = n.trim().to_string();
+        }
+    }
+    if let Some(ref os) = req.macos_version {
+        if !os.trim().is_empty() {
+            vms[idx].macos_version = os.trim().to_string();
+        }
+    }
+    if let Some(ref a) = req.arch {
+        if a == "x86_64" || a == "arm64" {
+            vms[idx].arch = a.clone();
+        }
     }
     vms[idx].cpu_cores = req.cpu_cores.clamp(2, 32);
     vms[idx].memory_mb = req.memory_mb.clamp(4096, 65536);
@@ -776,16 +809,41 @@ pub fn update_managed_vm_config(
     if !req.gpu_mode.trim().is_empty() {
         vms[idx].gpu_mode = req.gpu_mode.trim().to_string();
     }
+    if let Some(port) = req.ssh_port {
+        if port >= 1024 {
+            vms[idx].ssh_port = port;
+        }
+    }
     if let Some(ref b) = req.boot_img_path {
         let trimmed = b.trim();
-        vms[idx].boot_img_path = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        };
+        vms[idx].boot_img_path = if trimmed.is_empty() { None } else { Some(trimmed.to_string()) };
+    }
+    if let Some(ref d) = req.disk_path {
+        if !d.trim().is_empty() {
+            vms[idx].disk_path = d.trim().to_string();
+        }
+    }
+    if let Some(ref a) = req.aux_path {
+        let trimmed = a.trim();
+        vms[idx].aux_path = if trimmed.is_empty() { None } else { Some(trimmed.to_string()) };
+    }
+    if let Some(ref c) = req.config_cpio_path {
+        let trimmed = c.trim();
+        vms[idx].config_cpio_path = if trimmed.is_empty() { None } else { Some(trimmed.to_string()) };
+    }
+    if let Some(ref e) = req.ecid {
+        let trimmed = e.trim();
+        vms[idx].ecid = if trimmed.is_empty() { None } else { Some(trimmed.to_string()) };
+    }
+    if let Some(ref raw_args) = req.extra_qemu_args {
+        vms[idx].extra_qemu_args = raw_args
+            .split_whitespace()
+            .map(|s| s.to_string())
+            .collect();
     }
     vms[idx].status_note = format!(
-        "Updated settings ({} vCPUs, {:.1} GB RAM, {}, {}). Ready to launch.",
+        "Configured ({} · {} vCPUs · {:.1} GB RAM · {} · {}). Ready to launch.",
+        vms[idx].arch,
         vms[idx].cpu_cores,
         vms[idx].memory_mb as f64 / 1024.0,
         vms[idx].resolution,

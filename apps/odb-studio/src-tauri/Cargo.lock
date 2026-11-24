@@ -2234,7 +2234,7 @@ dependencies = [
 
 [[package]]
 name = "odb-fetch"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -2246,7 +2246,7 @@ dependencies = [
 
 [[package]]
 name = "odb-flash"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -2258,7 +2258,7 @@ dependencies = [
 
 [[package]]
 name = "odb-kc"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "lzfse_rust",
@@ -2269,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "odb-probe"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -2278,7 +2278,7 @@ dependencies = [
 
 [[package]]
 name = "odb-solver"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "odb-probe",
@@ -2288,7 +2288,7 @@ dependencies = [
 
 [[package]]
 name = "odb-studio"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "odb-fetch",
  "odb-flash",
@@ -2305,7 +2305,7 @@ dependencies = [
 
 [[package]]
 name = "odb-synth"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "odb-probe",
@@ -2318,7 +2318,7 @@ dependencies = [
 
 [[package]]
 name = "odb-vm"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "odb-kc",

@@ -24,8 +24,11 @@ pub struct ApfsVolumeSummary {
     pub uuid: String,
     pub alloc_bytes: u64,
     pub root_tree_oid: u64,
+    pub root_tree_type: u32,
     pub omap_oid: u64,
     pub fext_tree_oid: u64,
+    pub root_to_xid: u64,
+    pub fs_flags: u64,
     pub encrypted: bool,
     pub detected_macos_version: Option<String>,
     pub detected_macos_build: Option<String>,
@@ -296,13 +299,27 @@ impl<R: Read + Seek> ApfsReader<R> {
             if o_type != OBJ_TYPE_FS || &blk[32..36] != b"APSB" {
                 continue;
             }
-            let alloc_blocks = r_u64(&blk, 80);
-            let fs_flags = r_u64(&blk, 96); // apfs_fs_flags: 0x01 = APFS_FS_UNENCRYPTED
-            let encrypted = (fs_flags & 0x01) == 0 && (fs_flags & 0x08) == 0;
+            // Official Apple APFS superblock (apfs_superblock_t) offsets:
+            // +88: apfs_fs_alloc_count (u64)
+            // +116: apfs_root_tree_type (u32)
+            // +128: apfs_omap_oid (u64)
+            // +136: apfs_root_tree_oid (u64)
+            // +240: apfs_vol_uuid (16 bytes)
+            // +256: apfs_last_mod_time (u64)
+            // +264: apfs_fs_flags (u64): 0x01=UNENCRYPTED, 0x08=ONEKEY
+            // +704: apfs_volname (256 bytes)
+            // +964: apfs_role (u16)
+            // +1000: apfs_root_to_xid (u64, sealed snapshot XID on macOS 11+ SSV)
+            // +1032: apfs_fext_tree_oid (u64, physical file-extent tree on SSV)
+            let alloc_blocks = r_u64(&blk, 88);
+            let root_tree_type = r_u32(&blk, 116);
             let omap_oid = r_u64(&blk, 128);
             let root_tree_oid = r_u64(&blk, 136);
-            let fext_tree_oid = if blk.len() >= 1040 { r_u64(&blk, 1032) } else { 0 };
             let uuid = fmt_uuid(&blk[240..256]);
+            let fs_flags = r_u64(&blk, 264);
+            let encrypted = (fs_flags & 0x01) == 0 && (fs_flags & 0x08) == 0;
+            let root_to_xid = if blk.len() >= 1008 { r_u64(&blk, 1000) } else { 0 };
+            let fext_tree_oid = if blk.len() >= 1040 { r_u64(&blk, 1032) } else { 0 };
             let name = blk[704..960]
                 .split(|&b| b == 0)
                 .next()
@@ -318,8 +335,11 @@ impl<R: Read + Seek> ApfsReader<R> {
                 uuid,
                 alloc_bytes: alloc_blocks.saturating_mul(self.block_size as u64),
                 root_tree_oid,
+                root_tree_type,
                 omap_oid,
                 fext_tree_oid,
+                root_to_xid,
+                fs_flags,
                 encrypted,
                 detected_macos_version: None,
                 detected_macos_build: None,
@@ -577,16 +597,51 @@ impl<R: Read + Seek> ApfsReader<R> {
 
     pub fn list_dir_by_inode(&mut self, vol: &ApfsVolumeSummary, dir_ino: u64) -> Result<Vec<ApfsDirEntry>> {
         let vol_omap_tree = self.volume_omap_tree_paddr(vol)?;
+        // OBJ_PHYSICAL = 0x4000_0000; OBJ_VIRTUAL = 0x0000_0000
+        let is_virtual = (vol.root_tree_type & 0x4000_0000) == 0;
         let mut recs = Vec::new();
-        self.fs_tree_scan_obj(vol_omap_tree, vol.root_tree_oid, true, None, dir_ino, J_TYPE_DIR_REC, &mut recs, 0)?;
+        self.fs_tree_scan_obj(
+            vol_omap_tree,
+            vol.root_tree_oid,
+            is_virtual,
+            None,
+            dir_ino,
+            J_TYPE_DIR_REC,
+            &mut recs,
+            0,
+        )?;
+        // Fallback: if virtual lookup returned nothing and root_tree_oid might be direct/physical
+        if recs.is_empty() && is_virtual && vol.root_tree_oid < self.block_count {
+            let _ = self.fs_tree_scan_obj(
+                vol_omap_tree,
+                vol.root_tree_oid,
+                false,
+                None,
+                dir_ino,
+                J_TYPE_DIR_REC,
+                &mut recs,
+                0,
+            );
+        }
 
         let mut entries = Vec::new();
         for (k, v) in recs {
-            if k.len() < 12 || v.len() < 18 {
+            if k.len() < 11 || v.len() < 18 {
                 continue;
             }
-            let name_len = (r_u32(&k, 8) & 0x3FF) as usize;
-            let name_bytes = &k[12..k.len().min(12 + name_len)];
+            // Handle both j_drec_hashed_key_t (12-byte header: 8-byte j_key + 4-byte len_and_hash)
+            // and legacy/case-sensitive j_drec_key_t (10-byte header: 8-byte j_key + 2-byte len).
+            let hashed_len = if k.len() >= 12 { (r_u32(&k, 8) & 0x3FF) as usize } else { 0 };
+            let unhashed_len = r_u16(&k, 8) as usize;
+            let name_bytes = if k.len() >= 12 && hashed_len > 0 && 12 + hashed_len <= k.len() {
+                &k[12..12 + hashed_len]
+            } else if unhashed_len > 0 && 10 + unhashed_len <= k.len() {
+                &k[10..10 + unhashed_len]
+            } else if k.len() > 12 {
+                &k[12..]
+            } else {
+                continue;
+            };
             let name = String::from_utf8_lossy(name_bytes)
                 .trim_end_matches('\0')
                 .to_string();

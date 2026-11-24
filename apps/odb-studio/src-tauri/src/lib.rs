@@ -904,12 +904,158 @@ async fn cmd_inspect_ambrosia(
     Ok(res)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompleteInstallerSummary {
+    pub target_macos: String,
+    pub smbios: String,
+    pub efi_dir: String,
+    pub included_recovery: bool,
+    pub included_vm_gpu_kexts: bool,
+    pub image_path: String,
+    pub image_size_bytes: u64,
+    pub files_copied: usize,
+    pub flashed_device: Option<String>,
+    pub verified_flash: Option<bool>,
+}
+
+#[tauri::command]
+fn cmd_default_export_path(target_macos: String, format: String) -> String {
+    let ext = if format.eq_ignore_ascii_case("iso") { "iso" } else { "img" };
+    let safe_os: String = target_macos
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '-' })
+        .collect();
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let desktop = home.join("Desktop");
+    let base = if desktop.exists() { desktop } else { home };
+    base.join(format!("OpenDarwinBoot-{}.{}", safe_os, ext))
+        .display()
+        .to_string()
+}
+
+#[tauri::command]
+async fn cmd_build_complete_installer(
+    app: AppHandle,
+    target_macos: String,
+    include_recovery: bool,
+    include_vm_gpu_kexts: bool,
+    output_image_path: Option<String>,
+    flash_device_path: Option<String>,
+    allow_macos_drive: Option<bool>,
+) -> Result<CompleteInstallerSummary, String> {
+    let ws = default_workspace_root(&app);
+    let efi_out = ws.join("studio_efi");
+    let cache_dir = ws.join("cache");
+    let recovery_dir = ws.join("studio_recovery");
+    let img_out = match output_image_path.filter(|s| !s.trim().is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => ws.join("studio_opendarwin.img"),
+    };
+    let cat = ensure_catalog_file(&app, None);
+    let allow_mac = allow_macos_drive.unwrap_or(false);
+    let app_clone = app.clone();
+
+    let res = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<CompleteInstallerSummary> {
+        let _ = app_clone.emit("odb-status", format!("Step 1/4: Probing host hardware & solving plan for {}...", target_macos));
+        let prof = odb_probe::probe_host()?;
+        let fw_dir = efi_out.join("firmware_tables");
+        let detected_lpc = odb_probe::dump_firmware_tables(&fw_dir)
+            .ok()
+            .and_then(|s| s.dsdt_detected_lpc_scope);
+        let plan = odb_solver::solve_build_plan(&prof, cat.as_deref(), &target_macos)?;
+
+        let _ = app_clone.emit("odb-status", format!("Step 2/4: Synthesizing OpenCore 1.0.8 EFI ({}) & running ocvalidate...", plan.recommended_smbios));
+        odb_synth::synthesize_efi_bundle(&plan, detected_lpc.as_deref(), &efi_out, Some(&cache_dir))?;
+
+        let mut vm_gpu_done = false;
+        if include_vm_gpu_kexts {
+            if odb_vm::inject_reims_vgpu_x86_kexts_into_efi(&ws, &efi_out).is_ok() {
+                vm_gpu_done = true;
+            }
+        }
+
+        let mut rec_opt: Option<PathBuf> = None;
+        if include_recovery {
+            let slug = target_macos.split('-').next().unwrap_or("sonoma").to_string();
+            let _ = app_clone.emit("odb-status", format!("Step 3/4: Fetching & SHA-256 verifying Apple macOS {} Recovery (~700 MB)...", slug));
+            odb_fetch::fetch_and_verify_recovery(&slug, &recovery_dir)?;
+            rec_opt = Some(recovery_dir.clone());
+        } else if recovery_dir.join("BaseSystem.dmg").exists() || recovery_dir.join("RecoveryImage.dmg").exists() {
+            rec_opt = Some(recovery_dir.clone());
+        }
+
+        if let Some(parent) = img_out.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let _ = app_clone.emit("odb-status", format!("Step 4/4: Building bootable UEFI GPT image at {}...", img_out.display()));
+        let img_summary = odb_flash::build_bootable_gpt_image(
+            &img_out,
+            &efi_out,
+            rec_opt.as_deref(),
+            256,
+            800,
+        )?;
+        // Also keep workspace studio_opendarwin.img updated if exported to Desktop/custom path
+        let ws_img = ws.join("studio_opendarwin.img");
+        if img_out != ws_img {
+            let _ = std::fs::copy(&img_out, &ws_img);
+        }
+
+        let mut flashed_device = None;
+        let mut verified_flash = None;
+        if let Some(dev) = flash_device_path.filter(|s| !s.trim().is_empty()) {
+            let _ = app_clone.emit("odb-status", format!("Flashing & verifying complete boot drive onto {}...", dev));
+            let flash_res = odb_flash::flash_image_to_drive(&img_out, &dev, allow_mac, |done, total| {
+                let pct = if total > 0 { (done * 100) / total } else { 100 };
+                let _ = app_clone.emit(
+                    "flash-progress",
+                    serde_json::json!({ "done": done, "total": total, "pct": pct }),
+                );
+            })?;
+            flashed_device = Some(flash_res.device_path);
+            verified_flash = Some(flash_res.verified_ok);
+        }
+
+        let img_size = std::fs::metadata(&img_out).map(|m| m.len()).unwrap_or(0);
+        Ok(CompleteInstallerSummary {
+            target_macos: plan.target_macos,
+            smbios: plan.recommended_smbios,
+            efi_dir: efi_out.display().to_string(),
+            included_recovery: rec_opt.is_some(),
+            included_vm_gpu_kexts: vm_gpu_done,
+            image_path: img_out.display().to_string(),
+            image_size_bytes: img_size,
+            files_copied: img_summary.files_copied,
+            flashed_device,
+            verified_flash,
+        })
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())?;
+
+    let _ = app.emit(
+        "odb-status",
+        if let Some(ref dev) = res.flashed_device {
+            format!("Complete boot drive flashed & verified on {}!", dev)
+        } else {
+            format!("Saved Rufus/boot-ready image: {}", res.image_path)
+        },
+    );
+    Ok(res)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             cmd_get_workspace_info,
             cmd_relaunch_as_admin,
+            cmd_default_export_path,
+            cmd_build_complete_installer,
             cmd_probe_host,
             cmd_dump_firmware,
             cmd_solve_plan,

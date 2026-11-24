@@ -419,15 +419,19 @@ pub fn browse_drive_filesystem_opt(
             let vol = pick_best_apfs_volume(&listing, volume_index)
                 .cloned()
                 .context("No APFS volumes found in container")?;
-            let entries = if vol.encrypted {
-                Vec::new()
+            let entries = apfs.list_dir_by_path(&vol, norm_path).unwrap_or_default();
+            let note = if entries.is_empty() && vol.encrypted {
+                format!(
+                    "Volume '{}' appears FileVault-encrypted (fs_flags=0x{:x}, root_oid={}).",
+                    vol.name, vol.fs_flags, vol.root_tree_oid
+                )
+            } else if entries.is_empty() {
+                format!(
+                    "0 entries at '{}' on '{}' (role={}, fs_flags=0x{:x}, root_oid={}, omap={}).",
+                    norm_path, vol.name, vol.role, vol.fs_flags, vol.root_tree_oid, vol.omap_oid
+                )
             } else {
-                apfs.list_dir_by_path(&vol, norm_path)?
-            };
-            let note = if vol.encrypted {
-                format!("APFS volume '{}' is FileVault-encrypted; unencrypted metadata only.", vol.name)
-            } else {
-                format!("Read-only APFS browse of volume '{}' ({} entries).", vol.name, entries.len())
+                format!("Read-only APFS browse of '{}' ({} item(s)).", vol.name, entries.len())
             };
             return Ok(DriveBrowseResult {
                 device_path: device_path.to_string(),
@@ -480,13 +484,17 @@ pub fn browse_drive_filesystem_opt(
         let vol = pick_best_apfs_volume(&listing, volume_index)
             .cloned()
             .context("No APFS volumes found in container")?;
-        let entries = if vol.encrypted {
-            Vec::new()
-        } else {
-            apfs.list_dir_by_path(&vol, norm_path)?
-        };
-        let note = if vol.encrypted {
-            format!("Volume '{}' is FileVault-encrypted. Select an unencrypted volume (e.g. System / Preboot / Recovery) or unlock in macOS.", vol.name)
+        let entries = apfs.list_dir_by_path(&vol, norm_path).unwrap_or_default();
+        let note = if entries.is_empty() && vol.encrypted {
+            format!(
+                "Volume '{}' appears FileVault-encrypted (fs_flags=0x{:x}, root_oid={}). Try selecting an unencrypted volume pill.",
+                vol.name, vol.fs_flags, vol.root_tree_oid
+            )
+        } else if entries.is_empty() {
+            format!(
+                "0 entries at '{}' on '{}' (role={}, fs_flags=0x{:x}, root_oid={}, omap={}).",
+                norm_path, vol.name, vol.role, vol.fs_flags, vol.root_tree_oid, vol.omap_oid
+            )
         } else {
             format!("Live sector-aligned APFS browse of '{}' ({} item(s)).", vol.name, entries.len())
         };

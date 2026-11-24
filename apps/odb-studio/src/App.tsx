@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-type Tab = "scan" | "efi" | "flash" | "lab" | "vm";
-type DriveSubTab = "browser" | "bootconfig" | "overview";
+type NavPage = "overview" | "builder" | "drives" | "vms" | "lab";
+type BuilderDest = "usb" | "file" | "efi";
 type SortField = "name" | "kind" | "size";
 
 interface WorkspaceInfo {
@@ -31,7 +31,6 @@ interface GpuDevice {
   name: string;
   vendor_id: string;
   device_id: string;
-  subsystem_id?: string;
 }
 
 interface HardwareProfile {
@@ -41,7 +40,6 @@ interface HardwareProfile {
   cpu: CpuInfo[];
   board: { manufacturer: string; product: string; bios_version: string };
   gpus: GpuDevice[];
-  acpi_tables_detected: string[];
 }
 
 interface BuildPlan {
@@ -50,7 +48,6 @@ interface BuildPlan {
   boot_args: string;
   required_ssdt_patches: string[];
   required_kexts: string[];
-  opencore_quirks: string[];
 }
 
 interface PartitionInfo {
@@ -60,7 +57,6 @@ interface PartitionInfo {
   gpt_type_guid: string;
   filesystem_kind: string;
   drive_letter?: string | null;
-  volume_guid_path?: string | null;
   is_macos: boolean;
   is_efi: boolean;
 }
@@ -80,13 +76,6 @@ interface TargetDriveInfo {
   partitions: PartitionInfo[];
 }
 
-interface MacDriveInspectSummary {
-  drive: TargetDriveInfo;
-  raw_header_status: string;
-  efi_entries: string[];
-  recommendations: string[];
-}
-
 interface ApfsVolumeSummary {
   index: number;
   fs_oid: number;
@@ -97,6 +86,7 @@ interface ApfsVolumeSummary {
   root_tree_oid: number;
   omap_oid: number;
   fext_tree_oid: number;
+  fs_flags: number;
   encrypted: boolean;
   detected_macos_version?: string | null;
   detected_macos_build?: string | null;
@@ -149,8 +139,20 @@ interface EspBootConfigSummary {
   ssdts: string[];
   drivers: string[];
   top_level_efi_dirs: string[];
-  raw_config_plist_preview?: string | null;
   access_note: string;
+}
+
+interface CompleteInstallerSummary {
+  target_macos: string;
+  smbios: string;
+  efi_dir: string;
+  included_recovery: boolean;
+  included_vm_gpu_kexts: boolean;
+  image_path: string;
+  image_size_bytes: number;
+  files_copied: number;
+  flashed_device?: string | null;
+  verified_flash?: boolean | null;
 }
 
 interface NativeVmRuntime {
@@ -158,13 +160,10 @@ interface NativeVmRuntime {
   qemu_arm64_exe?: string | null;
   qemu_img_exe?: string | null;
   has_reims_vgpu: boolean;
-  reims_rom_path?: string | null;
   ambrosia_bin_path?: string | null;
   ovmf_code_path?: string | null;
-  ovmf_vars_path?: string | null;
   default_accel_x86: string;
   default_accel_arm64: string;
-  notes: string[];
 }
 
 interface ManagedVm {
@@ -184,6 +183,7 @@ interface ManagedVm {
   config_cpio_path?: string | null;
   ecid?: string | null;
   ssh_port: number;
+  extra_qemu_args?: string[];
   pid?: number | null;
   running: boolean;
   status_note: string;
@@ -196,15 +196,6 @@ interface VmLogSnapshot {
   stderr_tail: string[];
 }
 
-interface MacOS27ExtractSummary {
-  ipsw_url: string;
-  ipsw_total_bytes: number;
-  total_zip_entries: number;
-  vma2_entries: string[];
-  extracted_files: string[];
-  x86_porting_summary: string[];
-}
-
 interface AmbrosiaUnpackSummary {
   file_path: string;
   size_bytes: number;
@@ -213,6 +204,14 @@ interface AmbrosiaUnpackSummary {
   subsystems_detected: string[];
   vtable_and_auxkc_hooks: string[];
   x86_migration_notes: string[];
+}
+
+interface MacOS27ExtractSummary {
+  ipsw_url: string;
+  ipsw_total_bytes: number;
+  total_zip_entries: number;
+  extracted_files: string[];
+  x86_porting_summary: string[];
 }
 
 interface PendingConfirm {
@@ -226,16 +225,16 @@ interface PendingConfirm {
 }
 
 const MACOS_RELEASES = [
-  { value: "monterey-12.7", label: "macOS Monterey (12.7 — x86_64 WHPX/Bare-Metal)" },
-  { value: "ventura-13.6", label: "macOS Ventura (13.6 — x86_64 WHPX/Bare-Metal)" },
-  { value: "sonoma-14", label: "macOS Sonoma (14 — x86_64 WHPX / arm64)" },
-  { value: "sequoia-15", label: "macOS Sequoia (15 — x86_64 WHPX / arm64)" },
-  { value: "tahoe-26", label: "macOS Tahoe (26.6.2 — Fastest x86_64 WHPX + Metal)" },
-  { value: "goldengate-27", label: "macOS 27 Golden Gate (arm64 vmapple + Metal)" },
+  { value: "monterey-12.7", label: "macOS Monterey 12.7 (x86_64)" },
+  { value: "ventura-13.6", label: "macOS Ventura 13.6 (x86_64)" },
+  { value: "sonoma-14", label: "macOS Sonoma 14 (x86_64 / arm64)" },
+  { value: "sequoia-15", label: "macOS Sequoia 15 (x86_64 / arm64)" },
+  { value: "tahoe-26", label: "macOS Tahoe 26 (x86_64 WHPX + Metal)" },
+  { value: "goldengate-27", label: "macOS 27 Golden Gate (arm64 vmapple)" },
 ];
 
 const QUICK_JUMPS_APFS = [
-  { label: "/", path: "/" },
+  { label: "Root /", path: "/" },
   { label: "Applications", path: "/Applications" },
   { label: "Users", path: "/Users" },
   { label: "Library", path: "/Library" },
@@ -244,7 +243,7 @@ const QUICK_JUMPS_APFS = [
 ];
 
 const QUICK_JUMPS_EFI = [
-  { label: "/", path: "/" },
+  { label: "Root /", path: "/" },
   { label: "EFI", path: "/EFI" },
   { label: "EFI/OC", path: "/EFI/OC" },
   { label: "Kexts", path: "/EFI/OC/Kexts" },
@@ -261,59 +260,58 @@ function fmtBytes(n: number | null | undefined): string {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>("scan");
+  const [page, setPage] = useState<NavPage>("overview");
   const [busy, setBusy] = useState(false);
-  const [statusLine, setStatusLine] = useState<string>("Ready. Click 'Scan This Machine' to begin.");
+  const [statusLine, setStatusLine] = useState("Ready");
   const [cliExpanded, setCliExpanded] = useState(false);
-  const [logEntries, setLogEntries] = useState<string[]>([
-    "[init] OpenDarwinBoot Studio v0.2.1 ready.",
-  ]);
+  const [logs, setLogs] = useState<string[]>(["[init] OpenDarwinBoot Studio v0.3.0 ready."]);
+  const [flashPct, setFlashPct] = useState<number | null>(null);
 
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
-  const [targetMacOS, setTargetMacOS] = useState("tahoe-26");
   const [profile, setProfile] = useState<HardwareProfile | null>(null);
   const [plan, setPlan] = useState<BuildPlan | null>(null);
-  const [bundleOpenCore, setBundleOpenCore] = useState(true);
 
-  // Tab 3: Full-Featured macOS Drive Manager & File Explorer state
+  // Boot & EFI Builder state
+  const [targetMacOS, setTargetMacOS] = useState("tahoe-26");
+  const [builderDest, setBuilderDest] = useState<BuilderDest>("usb");
+  const [includeRecovery, setIncludeRecovery] = useState(true);
+  const [includeVmGpu, setIncludeVmGpu] = useState(true);
+  const [bundleOpenCore, setBundleOpenCore] = useState(true);
+  const [exportFormat, setExportFormat] = useState<"img" | "iso">("img");
+  const [exportFilePath, setExportFilePath] = useState("");
+  const [selectedUsbPath, setSelectedUsbPath] = useState("");
+  const [lastBuildSummary, setLastBuildSummary] = useState<CompleteInstallerSummary | null>(null);
+
+  // Mac Drives & Popup File Explorer state
   const [drives, setDrives] = useState<TargetDriveInfo[]>([]);
-  const [selectedDrivePath, setSelectedDrivePath] = useState<string>("");
-  const [driveSubTab, setDriveSubTab] = useState<DriveSubTab>("browser");
-  const [inspectedDrive, setInspectedDrive] = useState<MacDriveInspectSummary | null>(null);
+  const [customImagePath, setCustomImagePath] = useState("");
+  const [explorerOpen, setExplorerOpen] = useState(false);
+  const [explorerTarget, setExplorerTarget] = useState("");
+  const [explorerDrive, setExplorerDrive] = useState<TargetDriveInfo | null>(null);
+  const [browsePartNum, setBrowsePartNum] = useState(2);
+  const [browseVolIdx, setBrowseVolIdx] = useState(0);
+  const [browsePath, setBrowsePath] = useState("/");
+  const [browseResult, setBrowseResult] = useState<DriveBrowseResult | null>(null);
+  const [browseError, setBrowseError] = useState<string | null>(null);
+  const [fsFilter, setFsFilter] = useState("");
+  const [fsSort, setFsSort] = useState<SortField>("name");
+  const [filePreview, setFilePreview] = useState<ApfsFilePreview | null>(null);
+  const [previewMode, setPreviewMode] = useState<"text" | "hex">("text");
+
+  // Boot Config & Update Modal state
+  const [bootModalDrive, setBootModalDrive] = useState<TargetDriveInfo | null>(null);
   const [espSummary, setEspSummary] = useState<EspBootConfigSummary | null>(null);
   const [editBootArgs, setEditBootArgs] = useState("");
   const [editSmbios, setEditSmbios] = useState("");
   const [editSecureBoot, setEditSecureBoot] = useState("");
   const [editCsr, setEditCsr] = useState("");
   const [repairTargetMacos, setRepairTargetMacos] = useState("sequoia-15");
-  const [browsePartNum, setBrowsePartNum] = useState<number>(2);
-  const [browseVolIdx, setBrowseVolIdx] = useState<number>(0);
-  const [browsePath, setBrowsePath] = useState<string>("/");
-  const [browseResult, setBrowseResult] = useState<DriveBrowseResult | null>(null);
-  const [browseError, setBrowseError] = useState<string | null>(null);
-  const [fsFilter, setFsFilter] = useState<string>("");
-  const [fsSort, setFsSort] = useState<SortField>("name");
-  const [filePreview, setFilePreview] = useState<ApfsFilePreview | null>(null);
-  const [previewMode, setPreviewMode] = useState<"text" | "hex">("text");
-  const [customImagePath, setCustomImagePath] = useState<string>("");
-  const [flashPct, setFlashPct] = useState<number | null>(null);
 
-  // Tab 4: Kernel, Ambrosia & Binary Lab state
-  const [machoPath, setMachoPath] = useState("");
-  const [signIdent, setSignIdent] = useState("org.opendarwinboot.signed");
-  const [ambrosiaSummary, setAmbrosiaSummary] = useState<AmbrosiaUnpackSummary | null>(null);
-
-  // Tab 5: Full-Featured Virtual Machines state
+  // Virtual Machines state
   const [nativeRuntime, setNativeRuntime] = useState<NativeVmRuntime | null>(null);
   const [managedVms, setManagedVms] = useState<ManagedVm[]>([]);
-  const [vmLogs, setVmLogs] = useState<VmLogSnapshot | null>(null);
-  const [editingVmId, setEditingVmId] = useState<string | null>(null);
-  const [editVmCores, setEditVmCores] = useState(8);
-  const [editVmRamMb, setEditVmRamMb] = useState(12288);
-  const [editVmRes, setEditVmRes] = useState("1920x1080");
-  const [editVmGpu, setEditVmGpu] = useState("reims-vgpu");
-
-  const [newVmName, setNewVmName] = useState("macOS Tahoe x86_64 (WHPX + Metal)");
+  const [createVmOpen, setCreateVmOpen] = useState(false);
+  const [newVmName, setNewVmName] = useState("macOS Tahoe x86_64");
   const [newVmOs, setNewVmOs] = useState("tahoe-26");
   const [newVmArch, setNewVmArch] = useState("auto");
   const [newVmGpu, setNewVmGpu] = useState("reims-vgpu");
@@ -322,28 +320,65 @@ export default function App() {
   const [newVmDiskGb, setNewVmDiskGb] = useState(64);
   const [newVmRes, setNewVmRes] = useState("1920x1080");
   const [newVmBootImg, setNewVmBootImg] = useState("");
-  const [showAdvancedVmTools, setShowAdvancedVmTools] = useState(false);
-  const [exportBackend, setExportBackend] = useState("proxmox-qemu");
-  const [mac27Summary, setMac27Summary] = useState<MacOS27ExtractSummary | null>(null);
 
+  // Advanced Existing VM Editor Modal
+  const [advVm, setAdvVm] = useState<ManagedVm | null>(null);
+  const [advName, setAdvName] = useState("");
+  const [advOs, setAdvOs] = useState("");
+  const [advArch, setAdvArch] = useState("x86_64");
+  const [advCores, setAdvCores] = useState(8);
+  const [advRamMb, setAdvRamMb] = useState(12288);
+  const [advRes, setAdvRes] = useState("1920x1080");
+  const [advGpu, setAdvGpu] = useState("reims-vgpu");
+  const [advSshPort, setAdvSshPort] = useState(10022);
+  const [advBootImg, setAdvBootImg] = useState("");
+  const [advDiskPath, setAdvDiskPath] = useState("");
+  const [advAuxPath, setAdvAuxPath] = useState("");
+  const [advCpioPath, setAdvCpioPath] = useState("");
+  const [advEcid, setAdvEcid] = useState("");
+  const [advExtraArgs, setAdvExtraArgs] = useState("");
+  const [vmLogs, setVmLogs] = useState<VmLogSnapshot | null>(null);
+
+  // Developer Lab state
+  const [machoPath, setMachoPath] = useState("");
+  const [signIdent, setSignIdent] = useState("org.opendarwinboot.signed");
+  const [ambrosiaSummary, setAmbrosiaSummary] = useState<AmbrosiaUnpackSummary | null>(null);
+  const [mac27Summary, setMac27Summary] = useState<MacOS27ExtractSummary | null>(null);
+  const [exportBackend, setExportBackend] = useState("proxmox-qemu");
+
+  // Confirmation modal
   const [confirmModal, setConfirmModal] = useState<PendingConfirm | null>(null);
   const [typedConfirm, setTypedConfirm] = useState("");
 
   function appendLog(msg: string) {
     const ts = new Date().toLocaleTimeString();
-    setLogEntries((prev) => [`[${ts}] ${msg}`, ...prev].slice(0, 150));
+    setLogs((prev) => [`[${ts}] ${msg}`, ...prev].slice(0, 150));
   }
 
   async function refreshWorkspace() {
     try {
-      const ws = await invoke<WorkspaceInfo>("cmd_get_workspace_info");
-      setWorkspace(ws);
+      setWorkspace(await invoke<WorkspaceInfo>("cmd_get_workspace_info"));
     } catch (e) {
-      appendLog(`Workspace check warning: ${String(e)}`);
+      appendLog(`Workspace warning: ${String(e)}`);
     }
   }
 
-  async function refreshVmDashboard() {
+  async function refreshDrives() {
+    setBusy(true);
+    try {
+      const d = await invoke<TargetDriveInfo[]>("cmd_list_drives");
+      setDrives(d);
+      const usb = d.find((x) => !x.is_system_disk && x.safe_to_flash);
+      if (usb && !selectedUsbPath) setSelectedUsbPath(usb.device_path);
+    } catch (e) {
+      setStatusLine(`Drive scan error: ${String(e)}`);
+      appendLog(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function refreshVms() {
     try {
       const [rt, vms] = await Promise.all([
         invoke<NativeVmRuntime>("cmd_detect_native_vm_runtime"),
@@ -352,33 +387,44 @@ export default function App() {
       setNativeRuntime(rt);
       setManagedVms(vms);
     } catch (e) {
-      appendLog(`VM refresh warning: ${String(e)}`);
+      appendLog(`VM refresh error: ${String(e)}`);
+    }
+  }
+
+  async function updateDefaultExportPath(os: string, fmt: "img" | "iso") {
+    try {
+      const p = await invoke<string>("cmd_default_export_path", { targetMacos: os, format: fmt });
+      setExportFilePath(p);
+    } catch {
+      // ignore
     }
   }
 
   useEffect(() => {
     refreshWorkspace();
-    const unlisten1 = listen<{ pct: number }>("flash-progress", (e) => {
+    updateDefaultExportPath(targetMacOS, exportFormat);
+    const u1 = listen<{ pct: number }>("flash-progress", (e) => {
       setFlashPct(e.payload.pct);
-      setStatusLine(`Flashing raw disk image: ${e.payload.pct}%`);
+      setStatusLine(`Flashing USB: ${e.payload.pct}%`);
     });
-    const unlisten2 = listen<string>("odb-status", (e) => {
+    const u2 = listen<string>("odb-status", (e) => {
       setStatusLine(e.payload);
       appendLog(e.payload);
     });
     return () => {
-      unlisten1.then((f) => f());
-      unlisten2.then((f) => f());
+      u1.then((f) => f());
+      u2.then((f) => f());
     };
   }, []);
 
   useEffect(() => {
-    if (tab === "vm") {
-      refreshVmDashboard();
-    } else if (tab === "flash" && drives.length === 0) {
-      runListDrives();
-    }
-  }, [tab]);
+    if (page === "vms") refreshVms();
+    if ((page === "drives" || page === "builder") && drives.length === 0) refreshDrives();
+  }, [page]);
+
+  useEffect(() => {
+    updateDefaultExportPath(targetMacOS, exportFormat);
+  }, [targetMacOS, exportFormat]);
 
   function requestConfirm(cfg: PendingConfirm) {
     setTypedConfirm("");
@@ -387,25 +433,14 @@ export default function App() {
 
   async function executeConfirmed() {
     if (!confirmModal) return;
-    const action = confirmModal.onConfirm;
+    const fn = confirmModal.onConfirm;
     setConfirmModal(null);
     setTypedConfirm("");
-    await action();
+    await fn();
   }
 
-  async function runRelaunchAdmin() {
-    try {
-      await invoke<string>("cmd_relaunch_as_admin");
-    } catch (e) {
-      const err = `Elevation error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
-    }
-  }
-
-  async function runScan() {
+  async function runScanMachine() {
     setBusy(true);
-    setStatusLine("Scanning hardware and solving OpenCore compatibility plan...");
     try {
       const p = await invoke<HardwareProfile>("cmd_probe_host");
       setProfile(p);
@@ -414,81 +449,79 @@ export default function App() {
         catalogPath: null,
       });
       setPlan(b);
-      appendLog(JSON.stringify({ profile: p, plan: b }, null, 2));
-      setStatusLine(`Scan complete: ${p.hostname} -> SMBIOS ${b.recommended_smbios}`);
+      setStatusLine(`Detected ${p.hostname} → ${b.recommended_smbios}`);
     } catch (e) {
-      const err = `Error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
+      setStatusLine(`Scan error: ${String(e)}`);
+      appendLog(String(e));
     } finally {
       setBusy(false);
     }
   }
 
-  async function runSynthesize() {
-    setBusy(true);
-    setStatusLine("Synthesizing OpenCore EFI, ACPI SSDTs, and validating config.plist...");
+  async function runRelaunchAdmin() {
     try {
-      const res = await invoke("cmd_synthesize_efi", {
+      await invoke<string>("cmd_relaunch_as_admin");
+    } catch (e) {
+      setStatusLine(String(e));
+      appendLog(String(e));
+    }
+  }
+
+  // Boot & EFI Builder actions
+  async function runBuildEfiOnly() {
+    setBusy(true);
+    try {
+      await invoke("cmd_synthesize_efi", {
         targetMacos: targetMacOS,
         outputDir: null,
         lpcScope: null,
         bundleOpencore: bundleOpenCore,
         cacheDir: null,
       });
-      appendLog(JSON.stringify(res, null, 2));
+      if (includeVmGpu) {
+        await invoke("cmd_inject_vm_gpu_kexts", { efiDir: null }).catch(() => null);
+      }
       await refreshWorkspace();
-      setStatusLine("OpenCore EFI built and validated successfully.");
+      setStatusLine("OpenCore EFI synthesized & validated.");
     } catch (e) {
-      const err = `Error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
+      setStatusLine(`EFI error: ${String(e)}`);
+      appendLog(String(e));
     } finally {
       setBusy(false);
     }
   }
 
-  async function runInjectVmGpuKexts() {
-    setBusy(true);
-    try {
-      const msg = await invoke<string>("cmd_inject_vm_gpu_kexts", { efiDir: null });
-      appendLog(msg);
-      setStatusLine(msg);
-    } catch (e) {
-      const err = `GPU kext injection error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function promptFetchRecovery() {
-    const slug = targetMacOS.split("-")[0];
+  function promptSavePortableImage() {
     requestConfirm({
       severity: "warn",
-      title: "Download macOS Recovery Image (~700 MB)?",
+      title: `Build & Save Bootable .${exportFormat.toUpperCase()} for Rufus / Later?`,
       description:
-        "Downloads Apple's BaseSystem.dmg and .chunklist from osrecovery.apple.com into your local OpenDarwinBoot workspace and verifies every SHA-256 chunk.",
+        "Synthesizes hardware-matched OpenCore 1.0.8 EFI + ACPI patches + kexts" +
+        (includeRecovery ? " + Apple macOS Recovery (~700 MB)" : "") +
+        " and packages everything into a single self-contained UEFI boot image you can write anytime with Rufus (DD Mode) or OpenDarwinBoot.",
       details: [
-        `Target macOS release: ${targetMacOS} (slug: ${slug})`,
-        `Destination: ${workspace?.recovery_dir ?? "AppData/workspace/studio_recovery"}`,
-        "Impact: Uses ~700 MB disk space. Does NOT modify any physical drives.",
+        `Target macOS: ${targetMacOS}`,
+        `Include macOS Recovery Installer: ${includeRecovery ? "Yes (~700 MB download)" : "No (EFI only)"}`,
+        `Include x86_64 Metal VM GPU Kexts: ${includeVmGpu ? "Yes" : "No"}`,
+        `Output File: ${exportFilePath}`,
       ],
-      confirmLabel: "Download & Verify Recovery",
+      confirmLabel: `Build & Save .${exportFormat.toUpperCase()}`,
       onConfirm: async () => {
         setBusy(true);
         try {
-          const res = await invoke("cmd_fetch_recovery", {
-            osSlug: slug,
-            outputDir: null,
+          const sum = await invoke<CompleteInstallerSummary>("cmd_build_complete_installer", {
+            targetMacos: targetMacOS,
+            includeRecovery,
+            includeVmGpuKexts: includeVmGpu,
+            outputImagePath: exportFilePath,
+            flashDevicePath: null,
+            allowMacosDrive: false,
           });
-          appendLog(JSON.stringify(res, null, 2));
+          setLastBuildSummary(sum);
           await refreshWorkspace();
         } catch (e) {
-          const err = `Error: ${String(e)}`;
-          setStatusLine(err);
-          appendLog(err);
+          setStatusLine(`Build error: ${String(e)}`);
+          appendLog(String(e));
         } finally {
           setBusy(false);
         }
@@ -496,104 +529,85 @@ export default function App() {
     });
   }
 
-  async function runListDrives() {
-    setBusy(true);
-    try {
-      const d = await invoke<TargetDriveInfo[]>("cmd_list_drives");
-      setDrives(d);
-      const preferred =
-        d.find((x) => x.has_macos_partitions) ||
-        d.find((x) => !x.is_system_disk) ||
-        d[0];
-      if (preferred && !selectedDrivePath) {
-        setSelectedDrivePath(preferred.device_path);
-      }
-      appendLog(`Scanned ${d.length} drive(s).`);
-    } catch (e) {
-      const err = `Error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
-    } finally {
-      setBusy(false);
+  function promptBuildAndFlashUsb() {
+    const drive = drives.find((d) => d.device_path === selectedUsbPath);
+    if (!drive) {
+      setStatusLine("Select a removable USB drive first.");
+      return;
     }
+    const isMacNonUsb = !drive.is_removable_usb && drive.has_macos_partitions;
+    requestConfirm({
+      severity: "danger",
+      title: `Build Complete macOS Installer & ERASE ${drive.model}?`,
+      description:
+        "This synthesizes your hardware-matched OpenCore EFI, downloads macOS Recovery (if checked), builds the full UEFI boot image, and PERMANENTLY ERASES & FLASHES the selected drive.",
+      details: [
+        `Target USB Drive: ${drive.device_path} — ${drive.model} (${fmtBytes(drive.size_bytes)}, ${drive.bus_type})`,
+        `Target macOS: ${targetMacOS}`,
+        `Include macOS Recovery OS: ${includeRecovery ? "Yes (~700 MB)" : "No (EFI only)"}`,
+        `Elevation: ${workspace?.is_elevated ? "Administrator active" : "Requires Administrator (UAC)"}`,
+      ],
+      requireTypedPhrase: "ERASE",
+      confirmLabel: "Build & Flash USB Drive",
+      onConfirm: async () => {
+        setBusy(true);
+        setFlashPct(0);
+        try {
+          const sum = await invoke<CompleteInstallerSummary>("cmd_build_complete_installer", {
+            targetMacos: targetMacOS,
+            includeRecovery,
+            includeVmGpuKexts: includeVmGpu,
+            outputImagePath: null,
+            flashDevicePath: drive.device_path,
+            allowMacosDrive: isMacNonUsb,
+          });
+          setLastBuildSummary(sum);
+          await refreshWorkspace();
+        } catch (e) {
+          setStatusLine(`Flash error: ${String(e)}`);
+          appendLog(String(e));
+        } finally {
+          setBusy(false);
+          setFlashPct(null);
+        }
+      },
+    });
   }
 
-  async function selectAndInspectDrive(drive: TargetDriveInfo) {
-    setSelectedDrivePath(drive.device_path);
+  // Popup File Explorer actions
+  async function openDriveExplorer(drive: TargetDriveInfo) {
+    setExplorerDrive(drive);
+    setExplorerTarget(drive.device_path);
+    setExplorerOpen(true);
     setFilePreview(null);
     setBrowseResult(null);
     setBrowseError(null);
     setFsFilter("");
-    setBusy(true);
-    try {
-      const [insp, esp] = await Promise.all([
-        invoke<MacDriveInspectSummary>("cmd_inspect_macos_drive", {
-          devicePath: drive.device_path,
-        }),
-        drive.has_efi_partition
-          ? invoke<EspBootConfigSummary>("cmd_inspect_esp", {
-              devicePath: drive.device_path,
-            }).catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      setInspectedDrive(insp);
-      setEspSummary(esp);
-      if (esp) {
-        setEditBootArgs(esp.boot_args ?? "");
-        setEditSmbios(esp.smbios_model ?? "");
-        setEditSecureBoot(esp.secure_boot_model ?? "");
-        setEditCsr(esp.csr_active_config_b64 ?? "");
-      }
-      const firstMac = drive.partitions.find((p) => p.is_macos);
-      const firstEfi = drive.partitions.find((p) => p.is_efi);
-      const defaultPart = firstMac?.partition_number ?? firstEfi?.partition_number ?? 1;
-      setBrowsePartNum(defaultPart);
-      setBrowsePath("/");
-      try {
-        // Pass volumeIndex: null so backend auto-selects System / Data / Standard volume!
-        const br = await invoke<DriveBrowseResult>("cmd_browse_drive", {
-          devicePath: drive.device_path,
-          partitionNumber: defaultPart,
-          volumeIndex: null,
-          path: "/",
-        });
-        setBrowseResult(br);
-        setBrowseError(null);
-        if (br.apfs_container?.volumes?.length) {
-          const matched = br.apfs_container.volumes.find((v) =>
-            br.filesystem_kind.includes(v.name)
-          );
-          setBrowseVolIdx(matched ? matched.index : 0);
-        } else {
-          setBrowseVolIdx(0);
-        }
-      } catch (be) {
-        const msg = String(be);
-        setBrowseError(msg);
-        appendLog(`Filesystem browse error: ${msg}`);
-      }
-    } catch (e) {
-      const err = `Error: ${String(e)}`;
-      setBrowseError(err);
-      setStatusLine(err);
-      appendLog(err);
-    } finally {
-      setBusy(false);
-    }
+    const firstMac = drive.partitions.find((p) => p.is_macos);
+    const firstEfi = drive.partitions.find((p) => p.is_efi);
+    const part = firstMac?.partition_number ?? firstEfi?.partition_number ?? 1;
+    await runBrowse(drive.device_path, part, null, "/");
   }
 
-  async function runBrowse(
-    targetPath: string,
-    partNum: number,
-    volIdx: number | null,
-    dirPath: string
-  ) {
+  async function openImageExplorer(imgPath: string) {
+    if (!imgPath.trim()) return;
+    setExplorerDrive(null);
+    setExplorerTarget(imgPath.trim());
+    setExplorerOpen(true);
+    setFilePreview(null);
+    setBrowseResult(null);
+    setBrowseError(null);
+    setFsFilter("");
+    await runBrowse(imgPath.trim(), 2, null, "/");
+  }
+
+  async function runBrowse(target: string, partNum: number, volIdx: number | null, dirPath: string) {
     setBusy(true);
     setFilePreview(null);
     setBrowseError(null);
     try {
       const br = await invoke<DriveBrowseResult>("cmd_browse_drive", {
-        devicePath: targetPath,
+        devicePath: target,
         partitionNumber: partNum,
         volumeIndex: volIdx,
         path: dirPath,
@@ -602,60 +616,74 @@ export default function App() {
       if (volIdx !== null) {
         setBrowseVolIdx(volIdx);
       } else if (br.apfs_container?.volumes?.length) {
-        const matched = br.apfs_container.volumes.find((v) =>
-          br.filesystem_kind.includes(v.name)
-        );
+        const matched = br.apfs_container.volumes.find((v) => br.filesystem_kind.includes(v.name));
         setBrowseVolIdx(matched ? matched.index : 0);
+      } else {
+        setBrowseVolIdx(0);
       }
       setBrowsePath(dirPath);
       setBrowseResult(br);
-      setStatusLine(`Browsing ${targetPath} P${partNum} (${br.filesystem_kind}): ${dirPath}`);
     } catch (e) {
-      const err = String(e);
-      setBrowseError(err);
-      setStatusLine(`Browse error: ${err}`);
-      appendLog(`Browse error: ${err}`);
+      setBrowseError(String(e));
+      appendLog(`Browse error: ${String(e)}`);
     } finally {
       setBusy(false);
     }
   }
 
-  async function runReadFile(targetPath: string, partNum: number, volIdx: number, fullPath: string) {
+  async function runReadFile(target: string, partNum: number, volIdx: number, fullPath: string) {
     setBusy(true);
     try {
       const fp = await invoke<ApfsFilePreview>("cmd_read_drive_file", {
-        devicePath: targetPath,
+        devicePath: target,
         partitionNumber: partNum,
         volumeIndex: volIdx,
         filePath: fullPath,
       });
       setFilePreview(fp);
       setPreviewMode(fp.is_binary ? "hex" : "text");
-      setStatusLine(`Loaded ${fullPath} (${fmtBytes(fp.size_bytes)})`);
     } catch (e) {
-      const err = `Read file error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
+      setStatusLine(`Read error: ${String(e)}`);
+      appendLog(String(e));
     } finally {
       setBusy(false);
     }
   }
 
-  async function runExportFile(targetPath: string, partNum: number, volIdx: number, fullPath: string) {
+  async function runExportFile(target: string, partNum: number, volIdx: number, fullPath: string) {
     setBusy(true);
     try {
       const msg = await invoke<string>("cmd_export_drive_file", {
-        devicePath: targetPath,
+        devicePath: target,
         partitionNumber: partNum,
         volumeIndex: volIdx,
         filePath: fullPath,
       });
       setStatusLine(msg);
-      appendLog(msg);
     } catch (e) {
-      const err = `Export error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
+      setStatusLine(`Export error: ${String(e)}`);
+      appendLog(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Boot Config & Update Modal actions
+  async function openBootConfigModal(drive: TargetDriveInfo) {
+    setBootModalDrive(drive);
+    setEspSummary(null);
+    setBusy(true);
+    try {
+      const esp = await invoke<EspBootConfigSummary>("cmd_inspect_esp", {
+        devicePath: drive.device_path,
+      });
+      setEspSummary(esp);
+      setEditBootArgs(esp.boot_args ?? "");
+      setEditSmbios(esp.smbios_model ?? "");
+      setEditSecureBoot(esp.secure_boot_model ?? "");
+      setEditCsr(esp.csr_active_config_b64 ?? "");
+    } catch (e) {
+      appendLog(`ESP inspect error: ${String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -666,31 +694,28 @@ export default function App() {
       severity: "warn",
       title: `Save OpenCore config.plist on ${drive.model}?`,
       description:
-        "Backs up the existing EFI/OC/config.plist to config.plist.odb-backup-<timestamp> on the drive's EFI System Partition and applies your edits. Your APFS macOS volumes are untouched.",
+        "Backs up EFI/OC/config.plist on the drive's EFI partition before writing your changes. macOS APFS data is untouched.",
       details: [
-        `Target Disk: ${drive.device_path} (${drive.model})`,
+        `Drive: ${drive.device_path}`,
         `boot-args: ${editBootArgs || "(unchanged)"}`,
-        `SystemProductName (SMBIOS): ${editSmbios || "(unchanged)"}`,
+        `SMBIOS: ${editSmbios || "(unchanged)"}`,
         `SecureBootModel: ${editSecureBoot || "(unchanged)"}`,
-        `csr-active-config: ${editCsr || "(unchanged)"}`,
       ],
       confirmLabel: "Backup & Save config.plist",
       onConfirm: async () => {
         setBusy(true);
         try {
-          const res = await invoke("cmd_edit_boot_config", {
+          await invoke("cmd_edit_boot_config", {
             devicePath: drive.device_path,
             bootArgs: editBootArgs,
             smbiosModel: editSmbios,
             secureBootModel: editSecureBoot,
             csrActiveConfigB64: editCsr,
           });
-          appendLog(JSON.stringify(res, null, 2));
-          await selectAndInspectDrive(drive);
+          await openBootConfigModal(drive);
         } catch (e) {
-          const err = `Edit error: ${String(e)}`;
-          setStatusLine(err);
-          appendLog(err);
+          setStatusLine(`Save error: ${String(e)}`);
+          appendLog(String(e));
         } finally {
           setBusy(false);
         }
@@ -701,29 +726,23 @@ export default function App() {
   function promptRepairDriveEfi(drive: TargetDriveInfo) {
     requestConfirm({
       severity: "warn",
-      title: `Repair / Update OpenCore EFI on ${drive.model} for ${repairTargetMacos}?`,
+      title: `Repair / Update EFI on ${drive.model} for ${repairTargetMacos}?`,
       description:
-        "Probes THIS computer's hardware, synthesizes a fresh hardware-matched OpenCore 1.0.8 EFI + ACPI SSDTs + kexts validated with ocvalidate for the chosen macOS version, backs up the drive's previous EFI folder, and installs the new EFI to its ESP. Your APFS macOS data is NOT wiped.",
-      details: [
-        `Target Drive: ${drive.device_path} — ${drive.model}`,
-        `Target macOS Version / Update: ${repairTargetMacos}`,
-        "Safety: Existing EFI is renamed to EFI.odb-backup-<timestamp>. APFS volumes stay intact.",
-      ],
-      confirmLabel: "Synthesize & Install Hardware-Matched EFI",
+        "Synthesizes a hardware-matched OpenCore 1.0.8 EFI for this computer and chosen macOS release, backs up the existing EFI, and installs safely without touching APFS partitions.",
+      details: [`Drive: ${drive.device_path} (${drive.model})`, `Target macOS: ${repairTargetMacos}`],
+      confirmLabel: "Synthesize & Install EFI",
       onConfirm: async () => {
         setBusy(true);
         try {
-          const res = await invoke("cmd_repair_drive_efi", {
+          await invoke("cmd_repair_drive_efi", {
             devicePath: drive.device_path,
             targetMacos: repairTargetMacos,
           });
-          appendLog(JSON.stringify(res, null, 2));
           await refreshWorkspace();
-          await selectAndInspectDrive(drive);
+          await openBootConfigModal(drive);
         } catch (e) {
-          const err = `Repair EFI error: ${String(e)}`;
-          setStatusLine(err);
-          appendLog(err);
+          setStatusLine(`Repair error: ${String(e)}`);
+          appendLog(String(e));
         } finally {
           setBusy(false);
         }
@@ -731,90 +750,12 @@ export default function App() {
     });
   }
 
-  function promptBuildImage() {
-    if (!workspace?.has_efi) {
-      setStatusLine("Build an EFI in tab 2 ('Driver & EFI Builder') before creating a bootable .img.");
-      return;
-    }
-    requestConfirm({
-      severity: "warn",
-      title: "Build UEFI Bootable Disk Image (.img)?",
-      description:
-        "Creates a raw GPT + FAT32 bootable disk image file inside your local workspace containing your synthesized OpenCore EFI (and Apple Recovery if downloaded).",
-      details: [
-        `EFI Source: ${workspace.efi_dir}`,
-        `Include Recovery: ${workspace.has_recovery ? `Yes (${workspace.recovery_dir})` : "No (EFI-only boot image)"}`,
-        `Output Image: ${workspace.image_path}`,
-      ],
-      confirmLabel: "Build .img File",
-      onConfirm: async () => {
-        setBusy(true);
-        try {
-          const res = await invoke("cmd_build_image", {
-            efiDir: null,
-            recoveryDir: null,
-            outputPath: null,
-            espMb: 256,
-            recoveryMb: 800,
-          });
-          appendLog(JSON.stringify(res, null, 2));
-          await refreshWorkspace();
-        } catch (e) {
-          const err = `Error: ${String(e)}`;
-          setStatusLine(err);
-          appendLog(err);
-        } finally {
-          setBusy(false);
-        }
-      },
-    });
-  }
-
-  function promptFlashDrive(drive: TargetDriveInfo) {
-    if (!workspace?.has_image) {
-      setStatusLine("Build a bootable .img first before raw flashing a physical drive.");
-      return;
-    }
-    const isMacNonUsb = !drive.is_removable_usb && drive.has_macos_partitions;
-    requestConfirm({
-      severity: "danger",
-      title: `PERMANENTLY ERASE & FLASH ${drive.model}?`,
-      description:
-        "WARNING: Raw flashing overwrites the GPT partition table and EVERY partition on this physical disk. All existing files and macOS APFS volumes will be permanently destroyed.",
-      details: [
-        `Target Disk: ${drive.device_path} — ${drive.model}`,
-        `Bus & Size: ${drive.bus_type} — ${(drive.size_bytes / 1e9).toFixed(1)} GB`,
-        `Existing Layout: ${drive.macos_summary ?? `${drive.partitions.length} partition(s)`}`,
-        `Source Image: ${workspace.image_path}`,
-      ],
-      requireTypedPhrase: "ERASE",
-      confirmLabel: "Permanently Erase & Flash",
-      onConfirm: async () => {
-        setBusy(true);
-        setFlashPct(0);
-        try {
-          const res = await invoke("cmd_flash_usb", {
-            imagePath: null,
-            devicePath: drive.device_path,
-            allowMacosDrive: isMacNonUsb,
-          });
-          appendLog(JSON.stringify(res, null, 2));
-        } catch (e) {
-          const err = `Error: ${String(e)}`;
-          setStatusLine(err);
-          appendLog(err);
-        } finally {
-          setBusy(false);
-        }
-      },
-    });
-  }
-
+  // VM Manager actions
   async function runCreateVm() {
     if (!newVmName.trim()) return;
     setBusy(true);
     try {
-      const vm = await invoke<ManagedVm>("cmd_create_managed_vm", {
+      await invoke<ManagedVm>("cmd_create_managed_vm", {
         req: {
           name: newVmName.trim(),
           macos_version: newVmOs,
@@ -831,44 +772,62 @@ export default function App() {
           existing_ecid: null,
         },
       });
-      appendLog(`Created VM '${vm.name}' (${vm.arch}, ${vm.gpu_mode})`);
-      await refreshVmDashboard();
+      setCreateVmOpen(false);
+      await refreshVms();
     } catch (e) {
-      const err = `Create VM error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
+      setStatusLine(`Create VM error: ${String(e)}`);
+      appendLog(String(e));
     } finally {
       setBusy(false);
     }
   }
 
-  function startEditingVm(vm: ManagedVm) {
-    setEditingVmId(vm.id);
-    setEditVmCores(vm.cpu_cores);
-    setEditVmRamMb(vm.memory_mb);
-    setEditVmRes(vm.resolution);
-    setEditVmGpu(vm.gpu_mode);
+  function openAdvancedVmEditor(vm: ManagedVm) {
+    setAdvVm(vm);
+    setAdvName(vm.name);
+    setAdvOs(vm.macos_version);
+    setAdvArch(vm.arch);
+    setAdvCores(vm.cpu_cores);
+    setAdvRamMb(vm.memory_mb);
+    setAdvRes(vm.resolution);
+    setAdvGpu(vm.gpu_mode);
+    setAdvSshPort(vm.ssh_port);
+    setAdvBootImg(vm.boot_img_path ?? "");
+    setAdvDiskPath(vm.disk_path);
+    setAdvAuxPath(vm.aux_path ?? "");
+    setAdvCpioPath(vm.config_cpio_path ?? "");
+    setAdvEcid(vm.ecid ?? "");
+    setAdvExtraArgs((vm.extra_qemu_args ?? []).join(" "));
   }
 
-  async function saveVmEdits(vmId: string) {
+  async function saveAdvancedVmConfig() {
+    if (!advVm) return;
     setBusy(true);
     try {
       await invoke<ManagedVm>("cmd_update_vm_config", {
         req: {
-          vm_id: vmId,
-          cpu_cores: Number(editVmCores) || 8,
-          memory_mb: Number(editVmRamMb) || 12288,
-          resolution: editVmRes,
-          gpu_mode: editVmGpu,
-          boot_img_path: null,
+          vm_id: advVm.id,
+          name: advName,
+          macos_version: advOs,
+          arch: advArch,
+          cpu_cores: Number(advCores) || 8,
+          memory_mb: Number(advRamMb) || 12288,
+          resolution: advRes,
+          gpu_mode: advGpu,
+          ssh_port: Number(advSshPort) || 10022,
+          boot_img_path: advBootImg,
+          disk_path: advDiskPath,
+          aux_path: advAuxPath,
+          config_cpio_path: advCpioPath,
+          ecid: advEcid,
+          extra_qemu_args: advExtraArgs,
         },
       });
-      setEditingVmId(null);
-      await refreshVmDashboard();
+      setAdvVm(null);
+      await refreshVms();
     } catch (e) {
-      const err = `Update VM error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
+      setStatusLine(`Update VM error: ${String(e)}`);
+      appendLog(String(e));
     } finally {
       setBusy(false);
     }
@@ -877,13 +836,11 @@ export default function App() {
   async function runStartVm(vm: ManagedVm) {
     setBusy(true);
     try {
-      const started = await invoke<ManagedVm>("cmd_start_managed_vm", { vmId: vm.id });
-      appendLog(`Launched VM '${started.name}': ${started.status_note}`);
-      await refreshVmDashboard();
+      await invoke<ManagedVm>("cmd_start_managed_vm", { vmId: vm.id });
+      await refreshVms();
     } catch (e) {
-      const err = `Launch VM error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
+      setStatusLine(`Launch error: ${String(e)}`);
+      appendLog(String(e));
     } finally {
       setBusy(false);
     }
@@ -893,11 +850,10 @@ export default function App() {
     setBusy(true);
     try {
       await invoke<ManagedVm>("cmd_stop_managed_vm", { vmId: vm.id });
-      await refreshVmDashboard();
+      await refreshVms();
     } catch (e) {
-      const err = `Stop VM error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
+      setStatusLine(`Stop error: ${String(e)}`);
+      appendLog(String(e));
     } finally {
       setBusy(false);
     }
@@ -906,13 +862,9 @@ export default function App() {
   async function runViewVmLogs(vm: ManagedVm) {
     setBusy(true);
     try {
-      const snap = await invoke<VmLogSnapshot>("cmd_read_vm_logs", { vmId: vm.id });
-      setVmLogs(snap);
-      setStatusLine(`Loaded live serial & GPU logs for '${vm.name}'.`);
+      setVmLogs(await invoke<VmLogSnapshot>("cmd_read_vm_logs", { vmId: vm.id }));
     } catch (e) {
-      const err = `Log read error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
+      setStatusLine(`Log error: ${String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -921,25 +873,18 @@ export default function App() {
   function promptDeleteVm(vm: ManagedVm) {
     requestConfirm({
       severity: "danger",
-      title: `Delete Virtual Machine '${vm.name}'?`,
-      description:
-        "Stops the VM if running, removes it from OpenDarwinBoot's VM registry, and permanently deletes its virtual disk directory in your Studio workspace.",
-      details: [
-        `VM ID: ${vm.id} (${vm.macos_version} / ${vm.arch})`,
-        `Directory: ${vm.vm_dir}`,
-      ],
+      title: `Delete '${vm.name}'?`,
+      description: "Stops the VM and permanently deletes its virtual disk directory in your workspace.",
+      details: [`VM: ${vm.id} (${vm.macos_version})`, `Path: ${vm.vm_dir}`],
       requireTypedPhrase: "DELETE",
       confirmLabel: "Delete VM & Disk",
       onConfirm: async () => {
         setBusy(true);
         try {
           await invoke("cmd_delete_managed_vm", { vmId: vm.id, deleteFiles: true });
-          if (vmLogs?.vm_id === vm.id) setVmLogs(null);
-          await refreshVmDashboard();
+          await refreshVms();
         } catch (e) {
-          const err = `Delete VM error: ${String(e)}`;
-          setStatusLine(err);
-          appendLog(err);
+          setStatusLine(`Delete error: ${String(e)}`);
         } finally {
           setBusy(false);
         }
@@ -947,17 +892,16 @@ export default function App() {
     });
   }
 
+  // Developer Lab actions
   async function runInspectMacho() {
     if (!machoPath.trim()) return;
     setBusy(true);
     try {
       const res = await invoke("cmd_inspect_macho", { path: machoPath.trim() });
       appendLog(JSON.stringify(res, null, 2));
-      setStatusLine(`Inspected Mach-O binary: ${machoPath.trim()}`);
+      setCliExpanded(true);
     } catch (e) {
-      const err = `Error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
+      setStatusLine(String(e));
     } finally {
       setBusy(false);
     }
@@ -966,110 +910,56 @@ export default function App() {
   async function runInspectAmbrosia() {
     setBusy(true);
     try {
-      const res = await invoke<AmbrosiaUnpackSummary>("cmd_inspect_ambrosia", { path: null });
-      setAmbrosiaSummary(res);
-      appendLog(JSON.stringify(res, null, 2));
+      setAmbrosiaSummary(await invoke<AmbrosiaUnpackSummary>("cmd_inspect_ambrosia", { path: null }));
     } catch (e) {
-      const err = `Ambrosia unpack error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
+      setStatusLine(String(e));
     } finally {
       setBusy(false);
     }
-  }
-
-  function promptSignMacho() {
-    if (!machoPath.trim()) return;
-    const outPath = `${machoPath.trim()}.signed`;
-    requestConfirm({
-      severity: "warn",
-      title: "Ad-Hoc SHA-256 Sign Mach-O Binary?",
-      description:
-        "Writes a newly signed Mach-O binary alongside the original file with a fresh SHA-256 CS_CodeDirectory (LC_CODE_SIGNATURE). The original input file is left untouched.",
-      details: [
-        `Input: ${machoPath.trim()}`,
-        `Output: ${outPath}`,
-        `Identifier: ${signIdent.trim()}`,
-      ],
-      confirmLabel: "Write Signed Binary",
-      onConfirm: async () => {
-        setBusy(true);
-        try {
-          const res = await invoke("cmd_sign_macho", {
-            inputPath: machoPath.trim(),
-            outputPath: outPath,
-            identifier: signIdent.trim(),
-          });
-          appendLog(JSON.stringify(res, null, 2));
-          setStatusLine(`Signed binary written to ${outPath}`);
-        } catch (e) {
-          const err = `Error: ${String(e)}`;
-          setStatusLine(err);
-          appendLog(err);
-        } finally {
-          setBusy(false);
-        }
-      },
-    });
   }
 
   async function runAnalyzeMacos27() {
     setBusy(true);
     try {
-      const res = await invoke<MacOS27ExtractSummary>("cmd_analyze_macos27", {
-        ipswUrl: null,
-      });
-      setMac27Summary(res);
-      appendLog(JSON.stringify(res, null, 2));
+      setMac27Summary(await invoke<MacOS27ExtractSummary>("cmd_analyze_macos27", { ipswUrl: null }));
     } catch (e) {
-      const err = `Error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
+      setStatusLine(String(e));
     } finally {
       setBusy(false);
     }
   }
 
-  async function runExportVm() {
+  async function runExportVmScript() {
     setBusy(true);
     try {
       const res = await invoke("cmd_export_vm_bundle", {
-        vmName: newVmName.trim() || "opendarwin-macos",
+        vmName: "opendarwin-macos",
         backend: exportBackend,
-        targetMacos: newVmOs,
-        cpuCores: Number(newVmCores) || 8,
-        memoryMb: Number(newVmRamMb) || 12288,
-        diskGb: Number(newVmDiskGb) || 64,
+        targetMacos: targetMacOS,
+        cpuCores: 8,
+        memoryMb: 12288,
+        diskGb: 64,
         gpuBdf: null,
       });
       appendLog(JSON.stringify(res, null, 2));
+      setCliExpanded(true);
     } catch (e) {
-      const err = `Error: ${String(e)}`;
-      setStatusLine(err);
-      appendLog(err);
+      setStatusLine(String(e));
     } finally {
       setBusy(false);
     }
   }
 
-  const selectedDrive = drives.find((d) => d.device_path === selectedDrivePath) || null;
-  const activeBrowseTarget = browseResult?.device_path || selectedDrivePath;
   const isBrowsingApfs = browseResult?.filesystem_kind?.startsWith("APFS") ?? false;
-
   const filteredEntries = (browseResult?.entries ?? [])
     .filter((e) => !fsFilter.trim() || e.name.toLowerCase().includes(fsFilter.trim().toLowerCase()))
     .sort((a, b) => {
-      // Directories always first
       if (a.kind === "dir" && b.kind !== "dir") return -1;
       if (a.kind !== "dir" && b.kind === "dir") return 1;
       if (fsSort === "size") return (b.size_bytes ?? 0) - (a.size_bytes ?? 0);
       if (fsSort === "kind") return a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name);
       return a.name.localeCompare(b.name);
     });
-
-  const confirmDisabled =
-    confirmModal?.requireTypedPhrase !== undefined &&
-    typedConfirm.trim().toUpperCase() !== confirmModal.requireTypedPhrase;
 
   const breadcrumbs = browsePath
     .split("/")
@@ -1083,1152 +973,1057 @@ export default function App() {
       [{ label: "/", full: "/" }]
     );
 
+  const confirmDisabled =
+    confirmModal?.requireTypedPhrase !== undefined &&
+    typedConfirm.trim().toUpperCase() !== confirmModal.requireTypedPhrase;
+
+  const pageMeta: Record<NavPage, { title: string; sub: string }> = {
+    overview: { title: "Overview", sub: "Hardware telemetry, compatibility & quick actions" },
+    builder: { title: "Boot & EFI Builder", sub: "Build OpenCore EFI + macOS installer directly to USB or Rufus .img / .iso" },
+    drives: { title: "Mac Drives", sub: "Browse APFS/EFI filesystems, edit boot configs & repair macOS drives" },
+    vms: { title: "Virtual Machines", sub: "Create, configure & run native desktop GUI macOS VMs with Vulkan Metal GPU" },
+    lab: { title: "Developer Lab", sub: "Mach-O inspection, Ambrosia firmware unpacker & IPSW research tools" },
+  };
+
   return (
-    <div className="layout">
+    <div className="app-shell">
+      {/* Sleek Navigation Sidebar */}
       <aside className="sidebar">
         <div className="brand">
-          OpenDarwinBoot
-          <span>Universal macOS Driver, Drive &amp; VM Studio</span>
+          <div className="brand-mark">OD</div>
+          <div className="brand-text">
+            <strong>OpenDarwinBoot</strong>
+            <span>Studio v0.3.0</span>
+          </div>
         </div>
-        <button className={`nav-btn ${tab === "scan" ? "active" : ""}`} onClick={() => setTab("scan")}>
-          1. Hardware Scan &amp; Plan
+
+        <div className="nav-section">Workspace</div>
+        <button className={`nav-btn ${page === "overview" ? "active" : ""}`} onClick={() => setPage("overview")}>
+          <span className="nav-icon">◎</span> Overview
         </button>
-        <button className={`nav-btn ${tab === "efi" ? "active" : ""}`} onClick={() => setTab("efi")}>
-          2. Driver &amp; EFI Builder
+        <button className={`nav-btn ${page === "builder" ? "active" : ""}`} onClick={() => setPage("builder")}>
+          <span className="nav-icon">⚡</span> Boot &amp; EFI Builder
         </button>
-        <button className={`nav-btn ${tab === "flash" ? "active" : ""}`} onClick={() => setTab("flash")}>
-          3. macOS Drive Manager
+        <button className={`nav-btn ${page === "drives" ? "active" : ""}`} onClick={() => setPage("drives")}>
+          <span className="nav-icon">▤</span> Mac Drives
         </button>
-        <button className={`nav-btn ${tab === "lab" ? "active" : ""}`} onClick={() => setTab("lab")}>
-          4. Kernel &amp; Ambrosia Lab
-        </button>
-        <button className={`nav-btn ${tab === "vm" ? "active" : ""}`} onClick={() => setTab("vm")}>
-          5. Virtual Machines
+        <button className={`nav-btn ${page === "vms" ? "active" : ""}`} onClick={() => setPage("vms")}>
+          <span className="nav-icon">▣</span> Virtual Machines
         </button>
 
-        {workspace && (
-          <div style={{ marginTop: "auto", padding: "10px 6px", fontSize: 11, color: "var(--muted)", borderTop: "1px solid var(--border)" }}>
-            <div style={{ marginBottom: 6 }}>
-              <strong>Workspace Status</strong>
-            </div>
-            <div>
-              <span className={`pill ${workspace.has_efi ? "ok" : ""}`}>EFI: {workspace.has_efi ? "Ready" : "None"}</span>
-              <span className={`pill ${workspace.has_recovery ? "ok" : ""}`}>Recovery: {workspace.has_recovery ? "Ready" : "None"}</span>
-              <span className={`pill ${workspace.has_image ? "ok" : ""}`}>.img: {workspace.has_image ? "Ready" : "None"}</span>
-              <span className={`pill ${workspace.is_elevated ? "ok" : "warn"}`}>
-                {workspace.is_elevated ? "Administrator" : "Standard User"}
-              </span>
-            </div>
-            {!workspace.is_elevated && (
-              <button
-                className="btn warn sm"
-                style={{ width: "100%", marginTop: 8 }}
-                onClick={runRelaunchAdmin}
-              >
-                Relaunch as Admin (UAC)
-              </button>
-            )}
-          </div>
-        )}
+        <div className="nav-section">Advanced</div>
+        <button className={`nav-btn ${page === "lab" ? "active" : ""}`} onClick={() => setPage("lab")}>
+          <span className="nav-icon">⌘</span> Developer Lab
+        </button>
+
+        <div className="sidebar-footer">
+          {workspace && (
+            <>
+              <div className="ws-dots">
+                <span className={`pill ${workspace.has_efi ? "ok" : ""}`}>EFI</span>
+                <span className={`pill ${workspace.has_recovery ? "ok" : ""}`}>Recovery</span>
+                <span className={`pill ${workspace.has_image ? "ok" : ""}`}>Image</span>
+                <span className={`pill ${workspace.is_elevated ? "ok" : "warn"}`}>
+                  {workspace.is_elevated ? "Admin" : "Standard"}
+                </span>
+              </div>
+              {!workspace.is_elevated && (
+                <button className="btn warn sm" style={{ width: "100%" }} onClick={runRelaunchAdmin}>
+                  Relaunch as Admin
+                </button>
+              )}
+            </>
+          )}
+        </div>
       </aside>
 
-      <main className="main">
-        <div className="header">
-          <h1>
-            {tab === "scan" && "Hardware Telemetry & Compatibility Solver"}
-            {tab === "efi" && "OpenCore EFI, ACPI SSDT & Driver Synthesizer"}
-            {tab === "flash" && "macOS Drive Manager — APFS Explorer, Boot Config & Imager"}
-            {tab === "lab" && "Mach-O, KernelCollection (.kc) & Ambrosia Unpacker"}
-            {tab === "vm" && "macOS Virtual Machines — Creator & Native Desktop GUI"}
-          </h1>
+      {/* Right Main Area */}
+      <div className="workspace">
+        <header className="topbar">
+          <div className="topbar-title">
+            <h1>{pageMeta[page].title}</h1>
+            <p>{pageMeta[page].sub}</p>
+          </div>
           <div className="row">
-            <select value={targetMacOS} onChange={(e) => setTargetMacOS(e.target.value)} disabled={busy}>
-              {MACOS_RELEASES.map((r) => (
-                <option key={r.value} value={r.value}>
-                  {r.label}
-                </option>
-              ))}
-            </select>
-            <button className="btn" onClick={runScan} disabled={busy}>
-              {busy ? "Working..." : "Scan This Machine"}
+            <div className="status-chip" title={statusLine}>
+              <span className={`status-dot ${busy ? "busy" : ""}`} />
+              <span>{flashPct !== null ? `Flashing ${flashPct}%` : statusLine}</span>
+            </div>
+            <button className="btn secondary sm" onClick={runScanMachine} disabled={busy}>
+              {busy ? "Working…" : "Scan Machine"}
             </button>
           </div>
-        </div>
+        </header>
 
-        <div className="status-banner">
-          <span>
-            <strong>{busy ? "Working:" : "Status:"}</strong> {statusLine}
-          </span>
-          {flashPct !== null && <span className="pill ok">Flash {flashPct}%</span>}
-        </div>
+        <div className="content">
+          {/* PAGE 1: OVERVIEW */}
+          {page === "overview" && (
+            <>
+              <div className="grid-3">
+                <button className="action-tile" onClick={() => setPage("builder")}>
+                  <div className="tile-icon">⚡</div>
+                  <strong>Create Boot USB or ISO</strong>
+                  <span>Build hardware-matched OpenCore EFI + macOS Recovery directly to USB or save a Rufus-ready .img / .iso.</span>
+                </button>
+                <button className="action-tile" onClick={() => setPage("drives")}>
+                  <div className="tile-icon">▤</div>
+                  <strong>Browse &amp; Manage Mac Drives</strong>
+                  <span>Open a full APFS &amp; EFI file explorer, edit config.plist, or repair/update EFI for macOS upgrades.</span>
+                </button>
+                <button className="action-tile" onClick={() => setPage("vms")}>
+                  <div className="tile-icon">▣</div>
+                  <strong>Run macOS Virtual Machines</strong>
+                  <span>Launch native desktop GUI VMs (Monterey through Golden Gate 27) with Vulkan Metal GPU acceleration.</span>
+                </button>
+              </div>
 
-        {tab === "scan" && (
-          <div className="grid">
-            <div className="card">
-              <h3>Host Silicon &amp; Board</h3>
-              {profile ? (
-                <>
-                  <div>
-                    <strong>{profile.hostname}</strong> ({profile.os_host} / {profile.arch})
+              <div className="grid-2">
+                <div className="card">
+                  <div className="card-header">
+                    <h2>Host Hardware Profile</h2>
+                    <button className="btn sm" onClick={runScanMachine} disabled={busy}>
+                      {profile ? "Rescan" : "Scan Now"}
+                    </button>
                   </div>
-                  <div>
-                    {profile.board.manufacturer} {profile.board.product} (BIOS {profile.board.bios_version})
+                  {profile ? (
+                    <div style={{ fontSize: 13, lineHeight: 1.65 }}>
+                      <div><strong>{profile.hostname}</strong> · {profile.os_host} ({profile.arch})</div>
+                      <div style={{ color: "var(--muted)" }}>{profile.board.manufacturer} {profile.board.product} · BIOS {profile.board.bios_version}</div>
+                      {profile.cpu.map((c, idx) => (
+                        <div key={idx} style={{ marginTop: 8 }}>
+                          <div>{c.name} ({c.cores}C / {c.logical_processors}T)</div>
+                          <span className={`pill ${c.has_avx2 ? "ok" : "warn"}`}>AVX2: {c.has_avx2 ? "Yes" : "No"}</span>
+                          <span className={`pill ${c.has_avx512 ? "ok" : ""}`}>AVX-512: {c.has_avx512 ? "Yes" : "No"}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="subtitle" style={{ marginBottom: 0 }}>
+                      Click <strong>Scan Now</strong> to detect your CPU, motherboard, ACPI tables, and GPUs so OpenDarwinBoot can tailor your OpenCore EFI and VM settings automatically.
+                    </p>
+                  )}
+                </div>
+
+                <div className="card">
+                  <div className="card-header">
+                    <h2>Detected GPUs &amp; Target Plan</h2>
+                    <select value={targetMacOS} onChange={(e) => setTargetMacOS(e.target.value)} style={{ padding: "5px 9px", fontSize: 12 }}>
+                      {MACOS_RELEASES.map((r) => (
+                        <option key={r.value} value={r.value}>{r.label}</option>
+                      ))}
+                    </select>
                   </div>
-                  {profile.cpu.map((c, idx) => (
-                    <div key={idx} style={{ marginTop: 8 }}>
-                      <div>
-                        {c.name} ({c.cores}C / {c.logical_processors}T)
-                      </div>
-                      <span className={`pill ${c.has_avx2 ? "ok" : "warn"}`}>AVX2: {String(c.has_avx2)}</span>
-                      <span className={`pill ${c.has_avx512 ? "ok" : "warn"}`}>AVX-512: {String(c.has_avx512)}</span>
+                  {profile?.gpus.map((g, i) => (
+                    <div key={i} style={{ fontSize: 13, marginBottom: 6 }}>
+                      <strong>{g.name}</strong> <span style={{ color: "var(--muted)" }}>({g.vendor_id}:{g.device_id})</span>
                     </div>
                   ))}
-                </>
-              ) : (
-                <div style={{ color: "var(--muted)" }}>
-                  Run a scan to inspect CPUID, GPUs, and ACPI tables without freezing the UI.
+                  {plan ? (
+                    <div style={{ marginTop: 10 }}>
+                      <span className="pill ok">SMBIOS: {plan.recommended_smbios}</span>
+                      {plan.required_kexts.map((k) => (
+                        <span className="pill mac" key={k}>{k}</span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="subtitle" style={{ marginBottom: 0 }}>
+                      Run a hardware scan to preview the recommended SMBIOS, kexts, and ACPI patches for {targetMacOS}.
+                    </p>
+                  )}
                 </div>
-              )}
-            </div>
-            <div className="card">
-              <h3>Detected GPUs &amp; Driver Plan</h3>
-              {profile?.gpus.map((g, i) => (
-                <div key={i} style={{ marginBottom: 8 }}>
-                  <strong>{g.name}</strong> ({g.vendor_id}:{g.device_id})
-                </div>
-              ))}
-              {plan && (
-                <div>
-                  <div className="pill ok">SMBIOS: {plan.recommended_smbios}</div>
-                  {plan.required_kexts.map((k) => (
-                    <span className="pill" key={k}>
-                      {k}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {tab === "efi" && (
-          <div className="card">
-            <h3>Synthesize OpenCore 1.0.8 EFI + ACPI Hotpatches + Metal VM GPU Drivers</h3>
-            <p style={{ fontSize: 13, color: "var(--muted)", marginTop: 0 }}>
-              Output Folder: <code>{workspace?.efi_dir ?? "(loading workspace...)"}</code>
-            </p>
-            <div className="row" style={{ marginBottom: 12 }}>
-              <label className="row" style={{ fontSize: 13 }}>
-                <input
-                  type="checkbox"
-                  checked={bundleOpenCore}
-                  onChange={(e) => setBundleOpenCore(e.target.checked)}
-                />
-                Download &amp; Bundle OpenCore 1.0.8 + Validate with ocvalidate
-              </label>
-            </div>
-            <div className="row">
-              <button className="btn" onClick={runSynthesize} disabled={busy}>
-                {busy ? "Synthesizing..." : "1. Build & Validate OpenCore EFI"}
-              </button>
-              <button
-                className="btn secondary"
-                onClick={runInjectVmGpuKexts}
-                disabled={busy || !workspace?.has_efi}
-              >
-                2. Inject x86_64 Metal Vulkan VM GPU Kexts (Graft + ReimsGraphics)
-              </button>
-              <span style={{ color: "var(--muted)", fontSize: 13 }}>Target: {targetMacOS}</span>
-            </div>
-          </div>
-        )}
-
-        {tab === "flash" && (
-          <>
-            {workspace && !workspace.is_elevated && (
-              <div className="status-banner" style={{ borderColor: "#7c5b19", background: "#231a08" }}>
-                <span>
-                  <strong>Administrator Required for Physical Mac Drives:</strong> Windows blocks unprivileged raw reads on <code>\\.\PhysicalDriveN</code> APFS &amp; EFI partitions. Click to elevate with UAC.
-                </span>
-                <button className="btn warn sm" onClick={runRelaunchAdmin}>
-                  Relaunch as Administrator (UAC)
-                </button>
               </div>
-            )}
+            </>
+          )}
 
-            <div className="card">
-              <h3>Connected Drives, macOS Volumes &amp; Boot Disk Creator</h3>
-              <div className="row" style={{ marginBottom: 12 }}>
-                <button className="btn" onClick={runListDrives} disabled={busy}>
-                  Refresh Physical Drives
-                </button>
-                <button className="btn secondary" onClick={promptFetchRecovery} disabled={busy}>
-                  Fetch Apple Recovery (~700 MB)
-                </button>
-                <button className="btn secondary" onClick={promptBuildImage} disabled={busy}>
-                  Build Bootable .img
-                </button>
+          {/* PAGE 2: BOOT & EFI BUILDER */}
+          {page === "builder" && (
+            <>
+              <div className="card">
+                <h3>Step 1 · Target macOS &amp; Components</h3>
+                <div className="form-grid">
+                  <div className="field">
+                    <label>macOS Release</label>
+                    <select value={targetMacOS} onChange={(e) => setTargetMacOS(e.target.value)} disabled={busy}>
+                      {MACOS_RELEASES.map((r) => (
+                        <option key={r.value} value={r.value}>{r.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="grid-3" style={{ marginBottom: 0 }}>
+                  <label className="toggle-card">
+                    <input type="checkbox" checked={bundleOpenCore} onChange={(e) => setBundleOpenCore(e.target.checked)} />
+                    <div>
+                      <strong>OpenCore 1.0.8 + ocvalidate</strong>
+                      <small>Hardware-matched config.plist, ACPI SSDTs &amp; kexts</small>
+                    </div>
+                  </label>
+                  <label className="toggle-card">
+                    <input type="checkbox" checked={includeRecovery} onChange={(e) => setIncludeRecovery(e.target.checked)} />
+                    <div>
+                      <strong>Include macOS Recovery OS</strong>
+                      <small>Downloads &amp; SHA-256 verifies Apple BaseSystem (~700 MB)</small>
+                    </div>
+                  </label>
+                  <label className="toggle-card">
+                    <input type="checkbox" checked={includeVmGpu} onChange={(e) => setIncludeVmGpu(e.target.checked)} />
+                    <div>
+                      <strong>x86_64 Metal GPU VM Kexts</strong>
+                      <small>Adds Graft + ReimsGraphics for RTX/Vulkan VM acceleration</small>
+                    </div>
+                  </label>
+                </div>
               </div>
 
-              {drives.map((d) => {
-                const isSelected = d.device_path === selectedDrivePath;
-                return (
-                  <div
-                    key={d.device_path}
-                    className={`drive-item ${d.has_macos_partitions ? "mac-highlight" : ""}`}
-                    style={isSelected ? { boxShadow: "0 0 0 1px var(--accent)" } : undefined}
-                  >
-                    <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+              <div className="card">
+                <div className="card-header">
+                  <div>
+                    <h3 style={{ marginBottom: 4 }}>Step 2 · Choose Output Destination</h3>
+                    <div className="segmented">
+                      <button className={`seg-btn ${builderDest === "usb" ? "active" : ""}`} onClick={() => setBuilderDest("usb")}>
+                        Flash Directly to USB Drive
+                      </button>
+                      <button className={`seg-btn ${builderDest === "file" ? "active" : ""}`} onClick={() => setBuilderDest("file")}>
+                        Save File for Rufus / Later (.img / .iso)
+                      </button>
+                      <button className={`seg-btn ${builderDest === "efi" ? "active" : ""}`} onClick={() => setBuilderDest("efi")}>
+                        Build EFI Folder Only
+                      </button>
+                    </div>
+                  </div>
+                  {builderDest === "usb" && (
+                    <button className="btn secondary sm" onClick={refreshDrives} disabled={busy}>
+                      Refresh USB Drives
+                    </button>
+                  )}
+                </div>
+
+                {builderDest === "usb" && (
+                  <>
+                    <p className="subtitle">
+                      Builds OpenCore EFI, patches, and Apple Recovery OS, then flashes &amp; verifies the complete bootable installer directly onto your USB drive.
+                    </p>
+                    <div className="row" style={{ marginBottom: 12 }}>
+                      <select
+                        style={{ flex: 1, minWidth: 280 }}
+                        value={selectedUsbPath}
+                        onChange={(e) => setSelectedUsbPath(e.target.value)}
+                      >
+                        <option value="">-- Select a target USB / external drive --</option>
+                        {drives
+                          .filter((d) => !d.is_system_disk)
+                          .map((d) => (
+                            <option key={d.device_path} value={d.device_path}>
+                              {d.model} ({d.bus_type}, {fmtBytes(d.size_bytes)}) — {d.device_path}
+                              {d.safe_to_flash ? " [USB]" : d.has_macos_partitions ? " [macOS]" : ""}
+                            </option>
+                          ))}
+                      </select>
+                      <button
+                        className="btn danger"
+                        disabled={busy || !selectedUsbPath}
+                        onClick={promptBuildAndFlashUsb}
+                      >
+                        Build Everything &amp; Flash USB
+                      </button>
+                    </div>
+                    {!workspace?.is_elevated && (
+                      <div className="alert-bar warn" style={{ marginBottom: 0 }}>
+                        <span>Raw USB flashing requires Administrator privileges on Windows.</span>
+                        <button className="btn warn sm" onClick={runRelaunchAdmin}>Relaunch as Admin</button>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {builderDest === "file" && (
+                  <>
+                    <p className="subtitle">
+                      Saves a complete self-contained UEFI GPT boot image containing OpenCore EFI, hardware patches, and macOS Recovery so you can write it later with <strong>Rufus (DD Mode)</strong>, balenaEtcher, or attach it to a VM.
+                    </p>
+                    <div className="row" style={{ marginBottom: 12 }}>
+                      <div className="segmented">
+                        <button className={`seg-btn ${exportFormat === "img" ? "active" : ""}`} onClick={() => setExportFormat("img")}>
+                          .IMG (Rufus DD / VM Ready)
+                        </button>
+                        <button className={`seg-btn ${exportFormat === "iso" ? "active" : ""}`} onClick={() => setExportFormat("iso")}>
+                          .ISO (Hybrid Bootable Image)
+                        </button>
+                      </div>
+                    </div>
+                    <div className="row">
+                      <input
+                        style={{ flex: 1, minWidth: 320 }}
+                        value={exportFilePath}
+                        onChange={(e) => setExportFilePath(e.target.value)}
+                        placeholder="Output file path..."
+                      />
+                      <button className="btn" disabled={busy || !exportFilePath.trim()} onClick={promptSavePortableImage}>
+                        Build &amp; Save .{exportFormat.toUpperCase()} File
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {builderDest === "efi" && (
+                  <>
+                    <p className="subtitle">
+                      Synthesizes your OpenCore 1.0.8 EFI folder into <code>{workspace?.efi_dir ?? "workspace/studio_efi"}</code> without creating a disk image or modifying any drive.
+                    </p>
+                    <button className="btn" disabled={busy} onClick={runBuildEfiOnly}>
+                      Build &amp; Validate EFI Folder
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {lastBuildSummary && (
+                <div className="alert-bar ok">
+                  <div>
+                    <strong>Build Complete ({lastBuildSummary.target_macos} · {lastBuildSummary.smbios})</strong>
+                    <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 3 }}>
+                      Saved <code>{lastBuildSummary.image_path}</code> ({fmtBytes(lastBuildSummary.image_size_bytes)}, {lastBuildSummary.files_copied} files
+                      {lastBuildSummary.included_recovery ? ", with macOS Recovery" : ""}
+                      {lastBuildSummary.flashed_device ? `, flashed & verified on ${lastBuildSummary.flashed_device}` : ""})
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {/* PAGE 3: MAC DRIVES */}
+          {page === "drives" && (
+            <>
+              {workspace && !workspace.is_elevated && (
+                <div className="alert-bar warn">
+                  <span>
+                    <strong>Administrator Needed for Physical Drives:</strong> Click to elevate with UAC so Studio can browse APFS volumes and edit EFI partitions on physical disks.
+                  </span>
+                  <button className="btn warn sm" onClick={runRelaunchAdmin}>Relaunch as Admin</button>
+                </div>
+              )}
+
+              <div className="card">
+                <div className="card-header">
+                  <h2>Connected Physical Drives</h2>
+                  <button className="btn secondary sm" onClick={refreshDrives} disabled={busy}>
+                    Refresh Drives
+                  </button>
+                </div>
+
+                {drives.map((d) => (
+                  <div key={d.device_path} className={`item-card ${d.has_macos_partitions ? "highlight" : ""}`}>
+                    <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
                       <div>
-                        <strong>{d.device_path}</strong> — {d.model} ({d.bus_type}, {d.partition_style},{" "}
-                        {(d.size_bytes / 1e9).toFixed(1)} GB)
+                        <strong>{d.model}</strong>{" "}
+                        <span style={{ color: "var(--muted)", fontSize: 12 }}>
+                          {d.device_path} · {d.bus_type} · {d.partition_style} · {fmtBytes(d.size_bytes)}
+                        </span>
                       </div>
                       <div>
                         {d.is_system_disk && <span className="pill danger">Host System Protected</span>}
-                        {d.safe_to_flash && <span className="pill ok">USB Target</span>}
-                        {d.has_macos_partitions && <span className="pill mac">macOS APFS/HFS+</span>}
+                        {d.safe_to_flash && <span className="pill ok">USB Removable</span>}
+                        {d.has_macos_partitions && <span className="pill mac">macOS APFS</span>}
                         {d.has_efi_partition && <span className="pill">EFI Partition</span>}
                       </div>
                     </div>
 
-                    {d.partitions.length > 0 && (
-                      <div style={{ marginBottom: 8 }}>
-                        {d.partitions.map((p) => (
-                          <span
-                            key={p.partition_number}
-                            className={`pill ${p.is_macos ? "mac" : p.is_efi ? "ok" : ""}`}
-                          >
-                            P{p.partition_number}: {p.filesystem_kind} ({(p.size_bytes / 1e9).toFixed(1)} GB)
-                            {p.drive_letter ? ` [${p.drive_letter}:]` : ""}
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    <div style={{ marginBottom: 10 }}>
+                      {d.partitions.map((p) => (
+                        <span key={p.partition_number} className={`pill ${p.is_macos ? "mac" : p.is_efi ? "ok" : ""}`}>
+                          P{p.partition_number}: {p.filesystem_kind} ({fmtBytes(p.size_bytes)})
+                          {p.drive_letter ? ` [${p.drive_letter}:]` : ""}
+                        </span>
+                      ))}
+                    </div>
 
                     <div className="row">
-                      <button
-                        className="btn sm"
-                        onClick={() => selectAndInspectDrive(d)}
-                        disabled={busy}
-                      >
-                        Open in File Explorer &amp; Manager
-                      </button>
-
+                      {(d.has_macos_partitions || d.has_efi_partition) && (
+                        <button className="btn sm" onClick={() => openDriveExplorer(d)} disabled={busy}>
+                          Open File Explorer ↗
+                        </button>
+                      )}
                       {!d.is_system_disk && d.has_efi_partition && (
-                        <button
-                          className="btn warn sm"
-                          onClick={() => {
-                            setSelectedDrivePath(d.device_path);
-                            setDriveSubTab("bootconfig");
-                            selectAndInspectDrive(d);
-                          }}
-                          disabled={busy}
-                        >
-                          Manage Boot Config &amp; macOS Updates
-                        </button>
-                      )}
-
-                      {!d.is_system_disk && (d.safe_to_flash || d.has_macos_partitions) && (
-                        <button
-                          className="btn danger sm"
-                          onClick={() => promptFlashDrive(d)}
-                          disabled={busy}
-                        >
-                          Full Raw Flash (Erases Drive)
+                        <button className="btn secondary sm" onClick={() => openBootConfigModal(d)} disabled={busy}>
+                          Boot Config &amp; macOS Updates
                         </button>
                       )}
                     </div>
                   </div>
-                );
-              })}
-            </div>
+                ))}
+              </div>
 
-            {/* Full-Featured macOS Drive Workbench & File Explorer */}
-            <div className="card">
-              <div className="row" style={{ justifyContent: "space-between", marginBottom: 10 }}>
-                <h3 style={{ margin: 0 }}>
-                  Drive Workbench:{" "}
-                  {selectedDrive
-                    ? `${selectedDrive.model} (${selectedDrive.device_path})`
-                    : customImagePath || "Select a drive above or open a .img disk"}
-                </h3>
-                <div className="sub-tabs" style={{ marginBottom: 0 }}>
+              <div className="card">
+                <h3>Browse a Local Disk Image (.img / VM Disk)</h3>
+                <div className="row">
+                  <input
+                    style={{ flex: 1, minWidth: 280 }}
+                    placeholder="Path to any raw macOS .img (e.g. Golden Gate disk.img)..."
+                    value={customImagePath}
+                    onChange={(e) => setCustomImagePath(e.target.value)}
+                  />
                   <button
-                    className={`btn sm ${driveSubTab === "browser" ? "" : "secondary"}`}
-                    onClick={() => setDriveSubTab("browser")}
+                    className="btn secondary"
+                    disabled={busy || !customImagePath.trim()}
+                    onClick={() => openImageExplorer(customImagePath)}
                   >
-                    APFS &amp; EFI File Explorer
-                  </button>
-                  <button
-                    className={`btn sm ${driveSubTab === "bootconfig" ? "" : "secondary"}`}
-                    onClick={() => setDriveSubTab("bootconfig")}
-                  >
-                    Boot Config Editor &amp; Repair/Updates
-                  </button>
-                  <button
-                    className={`btn sm ${driveSubTab === "overview" ? "" : "secondary"}`}
-                    onClick={() => setDriveSubTab("overview")}
-                  >
-                    Partition Diagnostics
+                    Open Image in File Explorer ↗
                   </button>
                 </div>
               </div>
+            </>
+          )}
 
-              {driveSubTab === "browser" && (
-                <>
-                  <div className="row" style={{ marginBottom: 10 }}>
-                    {selectedDrive?.partitions
-                      .filter((p) => p.is_macos || p.is_efi)
-                      .map((p) => (
-                        <button
-                          key={p.partition_number}
-                          className={`btn sm ${browsePartNum === p.partition_number && activeBrowseTarget === selectedDrive.device_path ? "" : "secondary"}`}
-                          onClick={() =>
-                            runBrowse(selectedDrive.device_path, p.partition_number, null, "/")
-                          }
-                          disabled={busy}
-                        >
-                          P{p.partition_number}: {p.is_macos ? "APFS Container" : "EFI FAT32"}
-                        </button>
-                      ))}
-                    <input
-                      style={{ flex: 1, minWidth: 220 }}
-                      placeholder="Or browse a raw macOS .img file (e.g. VM disk.img)..."
-                      value={customImagePath}
-                      onChange={(e) => setCustomImagePath(e.target.value)}
-                    />
-                    <button
-                      className="btn secondary sm"
-                      onClick={() =>
-                        customImagePath.trim() &&
-                        runBrowse(customImagePath.trim(), 2, null, "/")
-                      }
-                      disabled={busy || !customImagePath.trim()}
-                    >
-                      Open .img APFS
-                    </button>
-                  </div>
-
-                  {browseError && (
-                    <div
-                      className="status-banner"
-                      style={{ borderColor: "#8a2637", background: "#2a0e14", marginBottom: 10 }}
-                    >
-                      <span>
-                        <strong>Could not read partition:</strong> {browseError}
-                      </span>
-                      {!workspace?.is_elevated && (
-                        <button className="btn warn sm" onClick={runRelaunchAdmin}>
-                          Relaunch as Admin
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  {browseResult?.apfs_container && (
-                    <div style={{ marginBottom: 10, padding: "8px 10px", background: "#090d14", borderRadius: 8, border: "1px solid var(--border)" }}>
-                      <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 6 }}>
-                        APFS Container {browseResult.apfs_container.container_uuid} · XID{" "}
-                        {browseResult.apfs_container.latest_xid} ·{" "}
-                        {fmtBytes(browseResult.apfs_container.total_bytes)} ({browseResult.apfs_container.volumes.length} volume(s)):
-                      </div>
-                      <div className="row" style={{ gap: 6 }}>
-                        {browseResult.apfs_container.volumes.map((v) => (
-                          <button
-                            key={v.index}
-                            className={`btn sm ${browseVolIdx === v.index ? "" : "secondary"}`}
-                            onClick={() =>
-                              runBrowse(activeBrowseTarget, browsePartNum, v.index, "/")
-                            }
-                            disabled={busy}
-                          >
-                            {v.encrypted ? "🔒 " : ""}
-                            {v.name} ({v.role}, {fmtBytes(v.alloc_bytes)})
-                            {v.detected_macos_version
-                              ? ` · macOS ${v.detected_macos_version} (${v.detected_macos_build ?? ""})`
-                              : ""}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {browseResult ? (
-                    <>
-                      {/* Toolbar: Quick-Jumps + Search + Sort + Refresh */}
-                      <div className="row" style={{ marginBottom: 8, justifyContent: "space-between" }}>
-                        <div className="row" style={{ gap: 4 }}>
-                          <span style={{ fontSize: 11.5, color: "var(--muted)" }}>Jump:</span>
-                          {(isBrowsingApfs ? QUICK_JUMPS_APFS : QUICK_JUMPS_EFI).map((q) => (
-                            <button
-                              key={q.path}
-                              className="crumb-btn"
-                              onClick={() =>
-                                runBrowse(activeBrowseTarget, browsePartNum, browseVolIdx, q.path)
-                              }
-                            >
-                              {q.label}
-                            </button>
-                          ))}
-                        </div>
-                        <div className="row" style={{ gap: 6 }}>
-                          <input
-                            style={{ width: 170, padding: "4px 8px", fontSize: 12 }}
-                            placeholder="Filter files..."
-                            value={fsFilter}
-                            onChange={(e) => setFsFilter(e.target.value)}
-                          />
-                          <select
-                            style={{ padding: "4px 8px", fontSize: 12 }}
-                            value={fsSort}
-                            onChange={(e) => setFsSort(e.target.value as SortField)}
-                          >
-                            <option value="name">Sort: Name</option>
-                            <option value="size">Sort: Size</option>
-                            <option value="kind">Sort: Kind</option>
-                          </select>
-                          <button
-                            className="btn secondary sm"
-                            onClick={() =>
-                              runBrowse(activeBrowseTarget, browsePartNum, browseVolIdx, browsePath)
-                            }
-                          >
-                            ↻
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Breadcrumbs + Status Note */}
-                      <div className="breadcrumb">
-                        <span className="pill mac">{browseResult.filesystem_kind}</span>
-                        {breadcrumbs.map((c, idx) => (
-                          <span key={c.full} className="row" style={{ gap: 4 }}>
-                            {idx > 0 && <span style={{ color: "var(--muted)" }}>/</span>}
-                            <button
-                              className="crumb-btn"
-                              onClick={() =>
-                                runBrowse(activeBrowseTarget, browsePartNum, browseVolIdx, c.full)
-                              }
-                            >
-                              {c.label}
-                            </button>
-                          </span>
-                        ))}
-                        <span style={{ marginLeft: "auto", fontSize: 11.5, color: "var(--muted)" }}>
-                          {filteredEntries.length} of {browseResult.entries.length} item(s) · {browseResult.note}
-                        </span>
-                      </div>
-
-                      <div className="fs-browser">
-                        <div className="fs-list" style={{ maxHeight: 360 }}>
-                          <div
-                            className="fs-row"
-                            style={{
-                              fontWeight: 700,
-                              fontSize: 11,
-                              color: "var(--muted)",
-                              borderBottom: "1px solid var(--border)",
-                              cursor: "default",
-                            }}
-                          >
-                            <span>Name</span>
-                            <span>Type / Size / Inode</span>
-                          </div>
-                          {browsePath !== "/" && (
-                            <div
-                              className="fs-row"
-                              onClick={() => {
-                                const parts = browsePath.split("/").filter(Boolean);
-                                parts.pop();
-                                runBrowse(
-                                  activeBrowseTarget,
-                                  browsePartNum,
-                                  browseVolIdx,
-                                  "/" + parts.join("/")
-                                );
-                              }}
-                            >
-                              <span>📁 .. (parent directory)</span>
-                              <span className="meta">dir</span>
-                            </div>
-                          )}
-                          {filteredEntries.map((e) => {
-                            const full =
-                              browsePath === "/" ? `/${e.name}` : `${browsePath}/${e.name}`;
-                            return (
-                              <div
-                                key={`${e.kind}-${e.name}-${e.inode}`}
-                                className="fs-row"
-                                onClick={() => {
-                                  if (e.kind === "dir") {
-                                    runBrowse(activeBrowseTarget, browsePartNum, browseVolIdx, full);
-                                  } else {
-                                    runReadFile(activeBrowseTarget, browsePartNum, browseVolIdx, full);
-                                  }
-                                }}
-                              >
-                                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                                  {e.kind === "dir" ? "📁" : e.kind === "symlink" ? "🔗" : "📄"}{" "}
-                                  {e.name}
-                                </span>
-                                <span className="meta">
-                                  {e.size_bytes != null ? fmtBytes(e.size_bytes) : e.kind}
-                                  {e.inode > 0 ? ` · #${e.inode}` : ""}
-                                </span>
-                              </div>
-                            );
-                          })}
-                          {filteredEntries.length === 0 && (
-                            <div style={{ padding: 14, color: "var(--muted)", fontSize: 12 }}>
-                              {browseResult.entries.length === 0
-                                ? "This folder or volume is empty (or try selecting another APFS volume pill above, e.g. System / Data)."
-                                : "No files match your filter."}
-                            </div>
-                          )}
-                        </div>
-
-                        <div>
-                          {filePreview ? (
-                            <>
-                              <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
-                                <div style={{ fontSize: 12, color: "var(--muted)" }}>
-                                  <strong>{filePreview.path}</strong> ({fmtBytes(filePreview.size_bytes)}
-                                  {filePreview.is_binary ? ", binary" : ", text"}
-                                  {filePreview.truncated ? ", truncated" : ""})
-                                </div>
-                                <div className="row" style={{ gap: 4 }}>
-                                  <button
-                                    className={`btn sm ${previewMode === "text" ? "" : "secondary"}`}
-                                    onClick={() => setPreviewMode("text")}
-                                  >
-                                    Text
-                                  </button>
-                                  <button
-                                    className={`btn sm ${previewMode === "hex" ? "" : "secondary"}`}
-                                    onClick={() => setPreviewMode("hex")}
-                                  >
-                                    Hex
-                                  </button>
-                                  <button
-                                    className="btn secondary sm"
-                                    onClick={() => navigator.clipboard?.writeText(filePreview.path)}
-                                  >
-                                    Copy Path
-                                  </button>
-                                  <button
-                                    className="btn sm"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      runExportFile(
-                                        activeBrowseTarget,
-                                        browsePartNum,
-                                        browseVolIdx,
-                                        filePreview.path
-                                      )
-                                    }
-                                  >
-                                    Export to PC
-                                  </button>
-                                </div>
-                              </div>
-                              <pre style={{ maxHeight: 320 }}>
-                                {previewMode === "hex"
-                                  ? filePreview.hex_preview
-                                  : filePreview.text_preview}
-                              </pre>
-                            </>
-                          ) : (
-                            <div
-                              style={{
-                                padding: 18,
-                                border: "1px dashed var(--border)",
-                                borderRadius: 8,
-                                color: "var(--muted)",
-                                fontSize: 12.5,
-                                lineHeight: 1.6,
-                              }}
-                            >
-                              <strong>macOS APFS &amp; EFI File Inspector</strong>
-                              <br />
-                              • Click any folder to drill into macOS APFS volumes or FAT32 EFI partitions.
-                              <br />• Click any file (like <code>SystemVersion.plist</code>,{" "}
-                              <code>config.plist</code>, kexts, or binaries) to view Text / Hex dumps or click{" "}
-                              <strong>Export to PC</strong> to extract a copy to your Studio workspace.
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <div style={{ fontSize: 13, color: "var(--muted)" }}>
-                      Click <strong>Open in File Explorer &amp; Manager</strong> on any drive above (make sure Studio is running as Administrator for raw physical disks), or paste any macOS <code>.img</code> path to browse its APFS &amp; EFI filesystems live.
-                    </div>
-                  )}
-                </>
-              )}
-
-              {driveSubTab === "bootconfig" && (
-                <>
-                  {selectedDrive ? (
-                    <>
-                      <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 10 }}>
-                        {espSummary?.access_note ??
-                          "Click 'Open in File Explorer & Manager' to inspect this drive's EFI System Partition."}
-                      </div>
-
-                      {espSummary && (
-                        <div style={{ marginBottom: 12 }}>
-                          <span className={`pill ${espSummary.has_opencore ? "ok" : "warn"}`}>
-                            OpenCore: {espSummary.has_opencore ? "Installed" : "Not Found"}
-                          </span>
-                          <span className="pill">
-                            EFI Dirs: {espSummary.top_level_efi_dirs.join(", ") || "None"}
-                          </span>
-                          <span className="pill">Kexts: {espSummary.kexts.length}</span>
-                          <span className="pill">SSDTs: {espSummary.ssdts.length}</span>
-                          <span className="pill">Drivers: {espSummary.drivers.length}</span>
-                          {espSummary.kexts.length > 0 && (
-                            <div style={{ marginTop: 6 }}>
-                              {espSummary.kexts.map((k) => (
-                                <span key={k} className="pill mac">
-                                  {k}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="form-grid">
-                        <div className="field">
-                          <label>NVRAM boot-args</label>
-                          <input
-                            value={editBootArgs}
-                            onChange={(e) => setEditBootArgs(e.target.value)}
-                            placeholder="-v keepsyms=1 debug=0x100"
-                          />
-                        </div>
-                        <div className="field">
-                          <label>SMBIOS (SystemProductName)</label>
-                          <input
-                            value={editSmbios}
-                            onChange={(e) => setEditSmbios(e.target.value)}
-                            placeholder="MacPro7,1 / iMac19,1"
-                          />
-                        </div>
-                        <div className="field">
-                          <label>SecureBootModel</label>
-                          <input
-                            value={editSecureBoot}
-                            onChange={(e) => setEditSecureBoot(e.target.value)}
-                            placeholder="Disabled / Default"
-                          />
-                        </div>
-                        <div className="field">
-                          <label>csr-active-config (Base64)</label>
-                          <input
-                            value={editCsr}
-                            onChange={(e) => setEditCsr(e.target.value)}
-                            placeholder="AAAAAA== or AwgAAA=="
-                          />
-                        </div>
-                      </div>
-
-                      <div className="row" style={{ marginBottom: 16 }}>
-                        <button
-                          className="btn warn"
-                          disabled={busy || selectedDrive.is_system_disk || !selectedDrive.has_efi_partition}
-                          onClick={() => promptSaveBootConfig(selectedDrive)}
-                        >
-                          Save Boot Config (Auto-Backup)
-                        </button>
-                      </div>
-
-                      <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
-                        <h3>Repair EFI or Prepare Drive for macOS Version Update</h3>
-                        <p style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 0 }}>
-                          Automatically re-probes THIS computer&apos;s hardware, generates a hardware-matched OpenCore 1.0.8 EFI + kexts + ACPI patches for the chosen macOS release, runs <code>ocvalidate</code>, backs up the drive&apos;s previous EFI, and installs it without touching APFS data.
-                        </p>
-                        <div className="row">
-                          <select
-                            value={repairTargetMacos}
-                            onChange={(e) => setRepairTargetMacos(e.target.value)}
-                          >
-                            {MACOS_RELEASES.map((r) => (
-                              <option key={r.value} value={r.value}>
-                                {r.label}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            className="btn"
-                            disabled={busy || selectedDrive.is_system_disk || !selectedDrive.has_efi_partition}
-                            onClick={() => promptRepairDriveEfi(selectedDrive)}
-                          >
-                            Repair / Update OpenCore EFI on This Drive
-                          </button>
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <div style={{ color: "var(--muted)", fontSize: 13 }}>
-                      Select a drive above to edit its OpenCore boot configuration or prepare it for macOS updates.
-                    </div>
-                  )}
-                </>
-              )}
-
-              {driveSubTab === "overview" && (
-                <>
-                  {inspectedDrive ? (
-                    <>
-                      <div style={{ fontSize: 13, marginBottom: 8 }}>
-                        <strong>APFS / HFS+ Header:</strong> {inspectedDrive.raw_header_status}
-                      </div>
-                      {inspectedDrive.efi_entries.length > 0 && (
-                        <div style={{ fontSize: 13, marginBottom: 8 }}>
-                          <strong>EFI Partition:</strong> {inspectedDrive.efi_entries.join(", ")}
-                        </div>
-                      )}
-                      {inspectedDrive.recommendations.map((r, i) => (
-                        <div key={i} style={{ fontSize: 12, color: "var(--amber)", marginTop: 4 }}>
-                          • {r}
-                        </div>
-                      ))}
-                    </>
-                  ) : (
-                    <div style={{ color: "var(--muted)", fontSize: 13 }}>
-                      Click <strong>Open in File Explorer &amp; Manager</strong> on a drive to view partition diagnostics.
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          </>
-        )}
-
-        {tab === "lab" && (
-          <>
-            <div className="card">
-              <h3>Mach-O, KernelCollection (.kc) &amp; Ad-Hoc Signer</h3>
-              <div className="row" style={{ marginBottom: 10 }}>
-                <input
-                  style={{ flex: 1, minWidth: 280 }}
-                  placeholder="Path to Mach-O kext or BootKernelExtensions.kc..."
-                  value={machoPath}
-                  onChange={(e) => setMachoPath(e.target.value)}
-                />
-                <input
-                  style={{ width: 240 }}
-                  placeholder="Signing identifier"
-                  value={signIdent}
-                  onChange={(e) => setSignIdent(e.target.value)}
-                />
-              </div>
-              <div className="row">
-                <button className="btn" onClick={runInspectMacho} disabled={busy}>
-                  Inspect Binary
-                </button>
-                <button className="btn warn" onClick={promptSignMacho} disabled={busy}>
-                  Ad-Hoc SHA-256 Sign
-                </button>
-              </div>
-            </div>
-
-            <div className="card">
-              <h3>Unpack Ambrosia 0.1.3 Firmware &amp; Intel x86_64 Migration Blueprint</h3>
-              <p style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 0 }}>
-                Disassembles the bare-metal AArch64 entry vector, locates Ambrosia&apos;s APFS/LocalPolicy/AuxKC/`vtable-disc` subsystems, and maps them directly to native Intel <code>x86_64</code> OpenCore + macOS 27+ bring-up.
-              </p>
-              <button className="btn" onClick={runInspectAmbrosia} disabled={busy}>
-                Unpack &amp; Analyze Ambrosia Firmware
-              </button>
-              {ambrosiaSummary && (
-                <div style={{ marginTop: 12, fontSize: 12.5 }}>
-                  <div style={{ marginBottom: 8 }}>
-                    <span className="pill ok">{ambrosiaSummary.detected_version ?? "Ambrosia"}</span>
-                    <span className="pill">{fmtBytes(ambrosiaSummary.size_bytes)}</span>
-                    <span className="pill mac">{ambrosiaSummary.subsystems_detected.length} Subsystems Unpacked</span>
-                  </div>
-                  <div style={{ marginBottom: 8 }}>
-                    <strong>Subsystems Detected:</strong>
-                    {ambrosiaSummary.subsystems_detected.map((s, i) => (
-                      <div key={i} style={{ color: "var(--muted)" }}>• {s}</div>
-                    ))}
-                  </div>
-                  <div style={{ marginBottom: 8 }}>
-                    <strong>AuxKC &amp; Vtable Handover Hooks:</strong>
-                    {ambrosiaSummary.vtable_and_auxkc_hooks.map((h, i) => (
-                      <div key={i}>• {h}</div>
-                    ))}
-                  </div>
-                  <div style={{ marginBottom: 8 }}>
-                    <strong>Moving Away from vmapple → Native Intel x86_64:</strong>
-                    {ambrosiaSummary.x86_migration_notes.map((n, i) => (
-                      <div key={i} style={{ color: "var(--green)" }}>• {n}</div>
-                    ))}
-                  </div>
-                  <pre style={{ maxHeight: 160 }}>{ambrosiaSummary.entry_instructions.join("\n")}</pre>
-                </div>
-              )}
-            </div>
-          </>
-        )}
-
-        {tab === "vm" && (
-          <>
-            {/* Native Desktop Runtime Status Bar */}
-            <div className="card">
-              <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
-                <h3 style={{ margin: 0 }}>Native Desktop Hypervisor &amp; Vulkan Metal GPU Runtime (No Linux Required)</h3>
-                <div className="row" style={{ gap: 6 }}>
-                  <button
-                    className="btn secondary sm"
-                    onClick={runInjectVmGpuKexts}
-                    disabled={busy || !workspace?.has_efi}
-                  >
-                    Inject x86_64 Metal GPU Kexts into EFI
-                  </button>
-                  <button className="btn secondary sm" onClick={refreshVmDashboard} disabled={busy}>
-                    Refresh VMs &amp; Runtime
-                  </button>
-                </div>
-              </div>
-              {nativeRuntime ? (
-                <>
+          {/* PAGE 4: VIRTUAL MACHINES */}
+          {page === "vms" && (
+            <>
+              <div className="card">
+                <div className="card-header">
                   <div>
-                    <span className={`pill ${nativeRuntime.has_reims_vgpu ? "ok" : "warn"}`}>
-                      reims-vgpu Vulkan Metal GUI: {nativeRuntime.has_reims_vgpu ? "READY (Hardware GPU)" : "Not Installed"}
-                    </span>
-                    <span className={`pill ${nativeRuntime.qemu_x86_exe ? "ok" : "warn"}`}>
-                      x86_64 QEMU ({nativeRuntime.default_accel_x86} Near-Bare-Metal): {nativeRuntime.qemu_x86_exe ? "Ready" : "Missing"}
-                    </span>
-                    <span className={`pill ${nativeRuntime.qemu_arm64_exe ? "ok" : "warn"}`}>
-                      ARM64 vmapple ({nativeRuntime.default_accel_arm64} + IMPDEF PAC): {nativeRuntime.qemu_arm64_exe ? "Ready" : "Missing"}
-                    </span>
-                    <span className={`pill ${nativeRuntime.ambrosia_bin_path ? "ok" : ""}`}>
-                      Ambrosia: {nativeRuntime.ambrosia_bin_path ? "Ready" : "Optional"}
-                    </span>
-                    <span className={`pill ${nativeRuntime.ovmf_code_path ? "ok" : ""}`}>
-                      UEFI OVMF: {nativeRuntime.ovmf_code_path ? "Ready" : "Optional"}
-                    </span>
+                    <h2>Virtual Machines</h2>
+                    <div style={{ marginTop: 6 }}>
+                      {nativeRuntime && (
+                        <>
+                          <span className={`pill ${nativeRuntime.has_reims_vgpu ? "ok" : "warn"}`}>
+                            Vulkan Metal GPU: {nativeRuntime.has_reims_vgpu ? "Active" : "Missing"}
+                          </span>
+                          <span className={`pill ${nativeRuntime.qemu_x86_exe ? "ok" : ""}`}>
+                            x86_64 ({nativeRuntime.default_accel_x86})
+                          </span>
+                          <span className={`pill ${nativeRuntime.qemu_arm64_exe ? "ok" : ""}`}>
+                            ARM64 (IMPDEF PAC + 1 GiB JIT)
+                          </span>
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 6 }}>
-                    • <strong>Fastest Bare-Metal-Class Speed on Intel:</strong> Choose <strong>x86_64 (macOS 12–26 Tahoe)</strong> for native hardware WHPX CPU + RTX Vulkan Metal GPU. For <strong>macOS 27 Golden Gate (arm64)</strong>, OpenDarwinBoot enables <code>pauth-impdef=on</code>, 1 GiB JIT cache, writeback disk, and 8 vCPUs / 12 GB RAM for maximum TCG speed.
+                  <div className="row">
+                    <button className="btn secondary sm" onClick={refreshVms} disabled={busy}>Refresh</button>
+                    <button className="btn" onClick={() => setCreateVmOpen(true)} disabled={busy}>+ New VM</button>
                   </div>
-                </>
-              ) : (
-                <div style={{ color: "var(--muted)", fontSize: 13 }}>Detecting native QEMU &amp; Vulkan GPU runtime...</div>
-              )}
-            </div>
-
-            {/* Managed VMs Dashboard */}
-            <div className="card">
-              <h3>Your macOS Virtual Machines ({managedVms.length})</h3>
-              {managedVms.length === 0 ? (
-                <div style={{ color: "var(--muted)", fontSize: 13 }}>
-                  No VMs created yet. Use the <strong>Create New macOS Virtual Machine</strong> builder below to spin up any macOS version (12 Monterey through 27 Golden Gate).
                 </div>
-              ) : (
-                managedVms.map((vm) => (
-                  <div key={vm.id} className={`vm-card ${vm.running ? "running" : ""}`}>
-                    <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
-                      <div>
-                        <strong>{vm.name}</strong>{" "}
-                        <span className="pill mac">{vm.macos_version}</span>
-                        <span className="pill">{vm.arch}</span>
-                        <span className={`pill ${vm.gpu_mode === "reims-vgpu" ? "ok" : ""}`}>
-                          {vm.gpu_mode === "reims-vgpu" ? "Vulkan Metal GPU" : vm.gpu_mode}
+
+                {managedVms.length === 0 ? (
+                  <p className="subtitle" style={{ marginBottom: 0 }}>
+                    No virtual machines yet. Click <strong>+ New VM</strong> to create a macOS Monterey–Golden Gate 27 VM.
+                  </p>
+                ) : (
+                  managedVms.map((vm) => (
+                    <div key={vm.id} className={`item-card ${vm.running ? "running" : ""}`}>
+                      <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+                        <div>
+                          <strong>{vm.name}</strong>{" "}
+                          <span className="pill mac">{vm.macos_version}</span>
+                          <span className="pill">{vm.arch}</span>
+                          <span className={`pill ${vm.gpu_mode === "reims-vgpu" ? "ok" : ""}`}>
+                            {vm.gpu_mode === "reims-vgpu" ? "Vulkan Metal GPU" : vm.gpu_mode}
+                          </span>
+                        </div>
+                        <span className={`pill ${vm.running ? "ok" : ""}`}>
+                          {vm.running ? `● Running (PID ${vm.pid})` : "Stopped"}
                         </span>
                       </div>
-                      <span className={`pill ${vm.running ? "ok" : "warn"}`}>
-                        {vm.running ? `RUNNING (PID ${vm.pid})` : "Stopped"}
-                      </span>
-                    </div>
-                    <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 8 }}>
-                      {vm.cpu_cores} vCPUs · {(vm.memory_mb / 1024).toFixed(1)} GB RAM · {vm.disk_gb} GB Disk · {vm.resolution} · SSH localhost:{vm.ssh_port}
-                      <div style={{ marginTop: 3 }}>{vm.status_note}</div>
-                    </div>
-
-                    {editingVmId === vm.id && !vm.running && (
-                      <div style={{ padding: 10, background: "#090d14", borderRadius: 8, border: "1px solid var(--border)", marginBottom: 10 }}>
-                        <div className="form-grid" style={{ marginBottom: 8 }}>
-                          <div className="field">
-                            <label>vCPUs</label>
-                            <input
-                              type="number"
-                              min={2}
-                              max={16}
-                              value={editVmCores}
-                              onChange={(e) => setEditVmCores(Number(e.target.value))}
-                            />
-                          </div>
-                          <div className="field">
-                            <label>RAM (MB — e.g. 12288 = 12 GB)</label>
-                            <input
-                              type="number"
-                              min={4096}
-                              max={32768}
-                              step={2048}
-                              value={editVmRamMb}
-                              onChange={(e) => setEditVmRamMb(Number(e.target.value))}
-                            />
-                          </div>
-                          <div className="field">
-                            <label>Resolution</label>
-                            <select value={editVmRes} onChange={(e) => setEditVmRes(e.target.value)}>
-                              <option value="1920x1080">1920x1080 (Full HD)</option>
-                              <option value="2560x1440">2560x1440 (QHD)</option>
-                              <option value="1280x800">1280x800 (Fastest)</option>
-                              <option value="3840x2160">3840x2160 (4K)</option>
-                            </select>
-                          </div>
-                          <div className="field">
-                            <label>GPU Mode</label>
-                            <select value={editVmGpu} onChange={(e) => setEditVmGpu(e.target.value)}>
-                              <option value="reims-vgpu">reims-vgpu (Vulkan Metal GPU)</option>
-                              <option value="vmware-svga">GTK Standard Display</option>
-                            </select>
-                          </div>
-                        </div>
-                        <div className="row">
-                          <button className="btn sm" onClick={() => saveVmEdits(vm.id)} disabled={busy}>
-                            Save CPU / RAM / GPU Settings
-                          </button>
-                          <button className="btn secondary sm" onClick={() => setEditingVmId(null)}>
-                            Cancel
-                          </button>
-                        </div>
+                      <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 10 }}>
+                        {vm.cpu_cores} vCPUs · {(vm.memory_mb / 1024).toFixed(1)} GB RAM · {vm.disk_gb} GB Disk · {vm.resolution} · SSH :{vm.ssh_port}
+                        <div style={{ marginTop: 2 }}>{vm.status_note}</div>
                       </div>
-                    )}
-
-                    <div className="row">
-                      {!vm.running ? (
-                        <>
+                      <div className="row">
+                        {!vm.running ? (
                           <button className="btn sm" onClick={() => runStartVm(vm)} disabled={busy}>
                             ▶ Launch Desktop GUI
                           </button>
-                          <button
-                            className="btn secondary sm"
-                            onClick={() => startEditingVm(vm)}
-                            disabled={busy}
-                          >
-                            Tune CPU / RAM / GPU
+                        ) : (
+                          <button className="btn warn sm" onClick={() => runStopVm(vm)} disabled={busy}>
+                            ■ Stop VM
                           </button>
-                        </>
-                      ) : (
-                        <button className="btn warn sm" onClick={() => runStopVm(vm)} disabled={busy}>
-                          ■ Stop VM
+                        )}
+                        <button className="btn secondary sm" onClick={() => openAdvancedVmEditor(vm)} disabled={busy || vm.running}>
+                          ⚙ Advanced Settings
                         </button>
-                      )}
-                      <button className="btn secondary sm" onClick={() => runViewVmLogs(vm)} disabled={busy}>
-                        View Serial &amp; GPU Logs
-                      </button>
-                      <button className="btn danger sm" onClick={() => promptDeleteVm(vm)} disabled={busy}>
-                        Delete VM
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-
-              {vmLogs && (
-                <div style={{ marginTop: 14, borderTop: "1px solid var(--border)", paddingTop: 10 }}>
-                  <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
-                    <strong style={{ fontSize: 12.5 }}>
-                      Live Console Logs — {vmLogs.vm_id} ({vmLogs.running ? "Running" : "Stopped"})
-                    </strong>
-                    <button className="btn secondary sm" onClick={() => setVmLogs(null)}>
-                      Close Logs
-                    </button>
-                  </div>
-                  {vmLogs.stderr_tail.length > 0 && (
-                    <>
-                      <div style={{ fontSize: 11, color: "var(--amber)", marginBottom: 4 }}>QEMU / Vulkan GPU stderr:</div>
-                      <pre style={{ maxHeight: 120, marginBottom: 8 }}>{vmLogs.stderr_tail.join("\n")}</pre>
-                    </>
-                  )}
-                  <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 4 }}>Guest Serial Console (serial.log):</div>
-                  <pre style={{ maxHeight: 160 }}>
-                    {vmLogs.serial_tail.join("\n") || "(waiting for guest serial output...)"}
-                  </pre>
-                </div>
-              )}
-            </div>
-
-            {/* Create New macOS VM Wizard */}
-            <div className="card">
-              <h3>Create New macOS Virtual Machine (Any macOS Version, Any Hardware)</h3>
-              <div className="form-grid">
-                <div className="field">
-                  <label>VM Name</label>
-                  <input value={newVmName} onChange={(e) => setNewVmName(e.target.value)} />
-                </div>
-                <div className="field">
-                  <label>macOS Version</label>
-                  <select value={newVmOs} onChange={(e) => setNewVmOs(e.target.value)}>
-                    {MACOS_RELEASES.map((r) => (
-                      <option key={r.value} value={r.value}>
-                        {r.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field">
-                  <label>Architecture</label>
-                  <select value={newVmArch} onChange={(e) => setNewVmArch(e.target.value)}>
-                    <option value="auto">Auto (x86_64 WHPX for 12–26, arm64 for 27)</option>
-                    <option value="x86_64">x86_64 (Near-Bare-Metal WHPX/KVM + Metal GPU)</option>
-                    <option value="arm64">ARM64 (Apple vmapple + Ambrosia + Metal GPU)</option>
-                  </select>
-                </div>
-                <div className="field">
-                  <label>Virtual GPU / Display</label>
-                  <select value={newVmGpu} onChange={(e) => setNewVmGpu(e.target.value)}>
-                    <option value="reims-vgpu">reims-vgpu (Native Vulkan Metal GPU Window)</option>
-                    <option value="vmware-svga">Standard GTK Display (vmware-svga)</option>
-                  </select>
-                </div>
-                <div className="field">
-                  <label>vCPU Cores</label>
-                  <input
-                    type="number"
-                    min={2}
-                    max={16}
-                    value={newVmCores}
-                    onChange={(e) => setNewVmCores(Number(e.target.value))}
-                  />
-                </div>
-                <div className="field">
-                  <label>Memory (MB)</label>
-                  <input
-                    type="number"
-                    min={4096}
-                    max={32768}
-                    step={2048}
-                    value={newVmRamMb}
-                    onChange={(e) => setNewVmRamMb(Number(e.target.value))}
-                  />
-                </div>
-                <div className="field">
-                  <label>Virtual Disk (GB)</label>
-                  <input
-                    type="number"
-                    min={32}
-                    step={16}
-                    value={newVmDiskGb}
-                    onChange={(e) => setNewVmDiskGb(Number(e.target.value))}
-                  />
-                </div>
-                <div className="field">
-                  <label>Display Resolution</label>
-                  <select value={newVmRes} onChange={(e) => setNewVmRes(e.target.value)}>
-                    <option value="1920x1080">1920x1080 (Full HD)</option>
-                    <option value="2560x1440">2560x1440 (QHD)</option>
-                    <option value="1280x800">1280x800 (Fastest)</option>
-                    <option value="3840x2160">3840x2160 (4K)</option>
-                  </select>
-                </div>
-              </div>
-              <div className="row" style={{ marginBottom: 10 }}>
-                <input
-                  style={{ flex: 1, minWidth: 260 }}
-                  placeholder="Optional custom OpenCore/Recovery .img path (defaults to Studio's built .img if present)"
-                  value={newVmBootImg}
-                  onChange={(e) => setNewVmBootImg(e.target.value)}
-                />
-                <button className="btn" onClick={runCreateVm} disabled={busy}>
-                  + Create macOS VM
-                </button>
-              </div>
-            </div>
-
-            {/* Secondary Expandable Advanced Tools */}
-            <div className="card">
-              <div
-                className="row"
-                style={{ justifyContent: "space-between", cursor: "pointer" }}
-                onClick={() => setShowAdvancedVmTools((v) => !v)}
-              >
-                <h3 style={{ margin: 0 }}>
-                  {showAdvancedVmTools ? "▼" : "▶"} Advanced: Proxmox / KVM Script Exporter &amp; macOS 27 IPSW Kernel Analyzer
-                </h3>
-                <span className="pill">Optional Tools</span>
-              </div>
-              {showAdvancedVmTools && (
-                <div style={{ marginTop: 12 }}>
-                  <div className="row" style={{ marginBottom: 10 }}>
-                    <select value={exportBackend} onChange={(e) => setExportBackend(e.target.value)}>
-                      <option value="proxmox-qemu">Proxmox VE Q35 + VFIO Provisioner</option>
-                      <option value="wsl2-kvm-x86">Linux / WSL2 KVM x86_64 Script</option>
-                      <option value="qemu-arm64-macos27">ARM64 vmapple Launch Script</option>
-                    </select>
-                    <button className="btn secondary sm" onClick={runExportVm} disabled={busy}>
-                      Export Launcher Script
-                    </button>
-                    <button className="btn secondary sm" onClick={runAnalyzeMacos27} disabled={busy}>
-                      Inspect macOS 27.2.1 IPSW Kernel (~24 MB Range)
-                    </button>
-                  </div>
-                  {mac27Summary && (
-                    <div style={{ marginTop: 8, fontSize: 12.5 }}>
-                      <div style={{ color: "var(--muted)", marginBottom: 6 }}>
-                        Remote IPSW: {(mac27Summary.ipsw_total_bytes / 1024 ** 3).toFixed(2)} GiB ({mac27Summary.total_zip_entries} entries) — extracted {mac27Summary.extracted_files.length} files via HTTP Range.
+                        <button className="btn secondary sm" onClick={() => runViewVmLogs(vm)} disabled={busy}>
+                          Console Logs
+                        </button>
+                        <button className="btn danger sm" onClick={() => promptDeleteVm(vm)} disabled={busy}>
+                          Delete
+                        </button>
                       </div>
-                      {mac27Summary.x86_porting_summary.map((line, i) => (
-                        <div key={i} style={{ marginBottom: 4 }}>
-                          • {line}
-                        </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          )}
+
+          {/* PAGE 5: DEVELOPER LAB */}
+          {page === "lab" && (
+            <>
+              <div className="card">
+                <h2>Ambrosia 0.1.3 Firmware Unpacker &amp; x86_64 Bring-Up</h2>
+                <p className="subtitle">
+                  Decodes Ambrosia&apos;s bare-metal AArch64 reset vector, AuxKC/vtable-disc hooks, and maps them to native Intel x86_64 macOS 27+ bring-up.
+                </p>
+                <div className="row">
+                  <button className="btn" onClick={runInspectAmbrosia} disabled={busy}>
+                    Unpack Ambrosia Firmware
+                  </button>
+                  <button className="btn secondary" onClick={runAnalyzeMacos27} disabled={busy}>
+                    Inspect macOS 27.2.1 IPSW Kernel (~24 MB Range)
+                  </button>
+                </div>
+                {ambrosiaSummary && (
+                  <div style={{ marginTop: 14, fontSize: 12.5 }}>
+                    <div style={{ marginBottom: 8 }}>
+                      <span className="pill ok">{ambrosiaSummary.detected_version ?? "Ambrosia"}</span>
+                      <span className="pill">{fmtBytes(ambrosiaSummary.size_bytes)}</span>
+                    </div>
+                    {ambrosiaSummary.subsystems_detected.map((s, i) => (
+                      <div key={i} style={{ color: "var(--muted)" }}>• {s}</div>
+                    ))}
+                    <div style={{ marginTop: 8 }}>
+                      {ambrosiaSummary.x86_migration_notes.map((n, i) => (
+                        <div key={i} style={{ color: "var(--green)", marginTop: 3 }}>• {n}</div>
                       ))}
                     </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </>
-        )}
+                    <pre style={{ marginTop: 10, maxHeight: 150 }}>{ambrosiaSummary.entry_instructions.join("\n")}</pre>
+                  </div>
+                )}
+                {mac27Summary && (
+                  <div style={{ marginTop: 12, fontSize: 12.5 }}>
+                    {mac27Summary.x86_porting_summary.map((l, i) => (
+                      <div key={i} style={{ marginTop: 4 }}>• {l}</div>
+                    ))}
+                  </div>
+                )}
+              </div>
 
+              <div className="grid-2">
+                <div className="card">
+                  <h2>Mach-O &amp; KernelCollection (.kc) Inspector</h2>
+                  <div className="field" style={{ marginBottom: 10 }}>
+                    <label>Binary / Kext / .kc Path</label>
+                    <input value={machoPath} onChange={(e) => setMachoPath(e.target.value)} placeholder="Path to Mach-O binary..." />
+                  </div>
+                  <div className="field" style={{ marginBottom: 10 }}>
+                    <label>Ad-Hoc Signing Identifier</label>
+                    <input value={signIdent} onChange={(e) => setSignIdent(e.target.value)} />
+                  </div>
+                  <button className="btn sm" onClick={runInspectMacho} disabled={busy || !machoPath.trim()}>
+                    Inspect Mach-O
+                  </button>
+                </div>
+
+                <div className="card">
+                  <h2>Proxmox / KVM Launch Script Exporter</h2>
+                  <div className="field" style={{ marginBottom: 10 }}>
+                    <label>Target Platform</label>
+                    <select value={exportBackend} onChange={(e) => setExportBackend(e.target.value)}>
+                      <option value="proxmox-qemu">Proxmox VE Q35 + VFIO Provisioner</option>
+                      <option value="wsl2-kvm-x86">Linux / WSL2 KVM x86_64</option>
+                      <option value="qemu-arm64-macos27">ARM64 vmapple Script</option>
+                    </select>
+                  </div>
+                  <button className="btn secondary sm" onClick={runExportVmScript} disabled={busy}>
+                    Export Launch Script
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Collapsible Bottom Console Drawer */}
         <div className="cli-drawer">
           <div className="cli-drawer-header" onClick={() => setCliExpanded((v) => !v)}>
-            <div className="row">
-              <strong>{cliExpanded ? "▼" : "▶"} Command-Line &amp; Telemetry Output</strong>
-              <span className="pill">{logEntries.length} event(s)</span>
-            </div>
+            <span>{cliExpanded ? "▼" : "▶"} Activity &amp; Command-Line Log ({logs.length})</span>
             <div className="row" onClick={(e) => e.stopPropagation()}>
               {cliExpanded && (
-                <>
-                  <button
-                    className="btn secondary sm"
-                    onClick={() => navigator.clipboard?.writeText(logEntries.join("\n\n"))}
-                  >
-                    Copy Logs
-                  </button>
-                  <button className="btn secondary sm" onClick={() => setLogEntries([])}>
-                    Clear
-                  </button>
-                </>
+                <button className="btn secondary sm" onClick={() => setLogs([])}>Clear</button>
               )}
-              <button
-                className="btn secondary sm"
-                onClick={() => setCliExpanded((v) => !v)}
-              >
-                {cliExpanded ? "Collapse" : "Expand"}
+              <button className="btn secondary sm" onClick={() => setCliExpanded((v) => !v)}>
+                {cliExpanded ? "Hide" : "Show"}
               </button>
             </div>
           </div>
           {cliExpanded && (
             <div className="cli-drawer-body">
-              <pre>{logEntries.join("\n\n") || "(no log output yet)"}</pre>
+              <pre style={{ maxHeight: 180 }}>{logs.join("\n")}</pre>
             </div>
           )}
         </div>
-      </main>
+      </div>
 
+      {/* DEDICATED POPUP FILE EXPLORER WINDOW */}
+      {explorerOpen && (
+        <div className="modal-backdrop" onClick={() => setExplorerOpen(false)}>
+          <div className="explorer-window" onClick={(e) => e.stopPropagation()}>
+            <div className="explorer-titlebar">
+              <div className="row">
+                <strong>macOS File Explorer</strong>
+                <span className="pill mac">
+                  {explorerDrive ? `${explorerDrive.model} (${explorerDrive.device_path})` : explorerTarget}
+                </span>
+                {browseResult && <span className="pill">{browseResult.filesystem_kind}</span>}
+              </div>
+              <button className="btn secondary sm" onClick={() => setExplorerOpen(false)}>✕ Close</button>
+            </div>
+
+            <div className="explorer-body">
+              {/* Left Sidebar: Partitions, APFS Volumes & Quick Jumps */}
+              <div className="explorer-sidebar">
+                {explorerDrive && (
+                  <div>
+                    <div className="explorer-group-title">Partitions</div>
+                    {explorerDrive.partitions
+                      .filter((p) => p.is_macos || p.is_efi)
+                      .map((p) => (
+                        <button
+                          key={p.partition_number}
+                          className={`explorer-nav-item ${browsePartNum === p.partition_number ? "active" : ""}`}
+                          onClick={() => runBrowse(explorerTarget, p.partition_number, null, "/")}
+                        >
+                          <span>P{p.partition_number} · {p.is_macos ? "APFS Container" : "EFI FAT32"}</span>
+                          <small>{fmtBytes(p.size_bytes)}</small>
+                        </button>
+                      ))}
+                  </div>
+                )}
+
+                {browseResult?.apfs_container && (
+                  <div>
+                    <div className="explorer-group-title">
+                      APFS Volumes (XID {browseResult.apfs_container.latest_xid})
+                    </div>
+                    {browseResult.apfs_container.volumes.map((v) => (
+                      <button
+                        key={v.index}
+                        className={`explorer-nav-item ${browseVolIdx === v.index ? "active" : ""}`}
+                        onClick={() => runBrowse(explorerTarget, browsePartNum, v.index, "/")}
+                      >
+                        <span>{v.encrypted ? "🔒 " : ""}{v.name}</span>
+                        <small>
+                          {v.role} · {fmtBytes(v.alloc_bytes)}
+                          {v.detected_macos_version ? ` · macOS ${v.detected_macos_version}` : ""}
+                        </small>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div>
+                  <div className="explorer-group-title">Quick Jump</div>
+                  {(isBrowsingApfs ? QUICK_JUMPS_APFS : QUICK_JUMPS_EFI).map((q) => (
+                    <button
+                      key={q.path}
+                      className={`explorer-nav-item ${browsePath === q.path ? "active" : ""}`}
+                      onClick={() => runBrowse(explorerTarget, browsePartNum, browseVolIdx, q.path)}
+                    >
+                      <span>{q.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Center File List */}
+              <div className="explorer-center">
+                <div className="explorer-toolbar">
+                  <div className="breadcrumb">
+                    {breadcrumbs.map((c, idx) => (
+                      <span key={c.full} className="row" style={{ gap: 4 }}>
+                        {idx > 0 && <span style={{ color: "var(--muted)" }}>/</span>}
+                        <button
+                          className="crumb-btn"
+                          onClick={() => runBrowse(explorerTarget, browsePartNum, browseVolIdx, c.full)}
+                        >
+                          {c.label}
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="row" style={{ gap: 6 }}>
+                    <input
+                      style={{ width: 150, padding: "4px 8px", fontSize: 12 }}
+                      placeholder="Filter…"
+                      value={fsFilter}
+                      onChange={(e) => setFsFilter(e.target.value)}
+                    />
+                    <select
+                      style={{ padding: "4px 8px", fontSize: 12 }}
+                      value={fsSort}
+                      onChange={(e) => setFsSort(e.target.value as SortField)}
+                    >
+                      <option value="name">Name</option>
+                      <option value="size">Size</option>
+                      <option value="kind">Kind</option>
+                    </select>
+                    <button
+                      className="btn secondary sm"
+                      onClick={() => runBrowse(explorerTarget, browsePartNum, browseVolIdx, browsePath)}
+                    >
+                      ↻
+                    </button>
+                  </div>
+                </div>
+
+                {browseError && (
+                  <div className="alert-bar danger" style={{ margin: 10 }}>
+                    <span>{browseError}</span>
+                    {!workspace?.is_elevated && (
+                      <button className="btn warn sm" onClick={runRelaunchAdmin}>Relaunch as Admin</button>
+                    )}
+                  </div>
+                )}
+
+                <div className="explorer-table">
+                  <div className="fs-row header">
+                    <span>Name</span>
+                    <span style={{ textAlign: "right" }}>Size</span>
+                    <span style={{ textAlign: "right" }}>Type</span>
+                  </div>
+                  {browsePath !== "/" && (
+                    <div
+                      className="fs-row"
+                      onClick={() => {
+                        const parts = browsePath.split("/").filter(Boolean);
+                        parts.pop();
+                        runBrowse(explorerTarget, browsePartNum, browseVolIdx, "/" + parts.join("/"));
+                      }}
+                    >
+                      <span>📁 ..</span>
+                      <span className="meta">—</span>
+                      <span className="meta">parent</span>
+                    </div>
+                  )}
+                  {filteredEntries.map((e) => {
+                    const full = browsePath === "/" ? `/${e.name}` : `${browsePath}/${e.name}`;
+                    return (
+                      <div
+                        key={`${e.kind}-${e.name}-${e.inode}`}
+                        className="fs-row"
+                        onClick={() =>
+                          e.kind === "dir"
+                            ? runBrowse(explorerTarget, browsePartNum, browseVolIdx, full)
+                            : runReadFile(explorerTarget, browsePartNum, browseVolIdx, full)
+                        }
+                      >
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {e.kind === "dir" ? "📁" : e.kind === "symlink" ? "🔗" : "📄"} {e.name}
+                        </span>
+                        <span className="meta">{e.size_bytes != null ? fmtBytes(e.size_bytes) : "—"}</span>
+                        <span className="meta">{e.kind}</span>
+                      </div>
+                    );
+                  })}
+                  {browseResult && filteredEntries.length === 0 && (
+                    <div style={{ padding: 18, fontSize: 12.5, color: "var(--muted)" }}>
+                      {browseResult.note}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Right File Inspector */}
+              <div className="explorer-preview">
+                {filePreview ? (
+                  <>
+                    <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 4, wordBreak: "break-all" }}>
+                      {filePreview.path}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 10 }}>
+                      {fmtBytes(filePreview.size_bytes)} · {filePreview.is_binary ? "Binary" : "Text"}
+                      {filePreview.truncated ? " (preview truncated)" : ""}
+                    </div>
+                    <div className="row" style={{ marginBottom: 10, gap: 6 }}>
+                      <div className="segmented">
+                        <button className={`seg-btn ${previewMode === "text" ? "active" : ""}`} onClick={() => setPreviewMode("text")}>
+                          Text
+                        </button>
+                        <button className={`seg-btn ${previewMode === "hex" ? "active" : ""}`} onClick={() => setPreviewMode("hex")}>
+                          Hex
+                        </button>
+                      </div>
+                      <button
+                        className="btn sm"
+                        disabled={busy}
+                        onClick={() => runExportFile(explorerTarget, browsePartNum, browseVolIdx, filePreview.path)}
+                      >
+                        Export to PC
+                      </button>
+                    </div>
+                    <pre style={{ flex: 1, maxHeight: "none" }}>
+                      {previewMode === "hex" ? filePreview.hex_preview : filePreview.text_preview}
+                    </pre>
+                  </>
+                ) : (
+                  <div style={{ color: "var(--muted)", fontSize: 12.5, lineHeight: 1.6, margin: "auto", textAlign: "center", padding: 16 }}>
+                    <strong>File Inspector</strong>
+                    <br />
+                    Select any file in the middle pane to inspect its Text or Hex contents, or export a copy to your PC.
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* BOOT CONFIG & MACOS UPDATE MODAL */}
+      {bootModalDrive && (
+        <div className="modal-backdrop" onClick={() => setBootModalDrive(null)}>
+          <div className="modal wide" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <h2>Boot Config &amp; Updates — {bootModalDrive.model}</h2>
+              <button className="btn secondary sm" onClick={() => setBootModalDrive(null)}>✕</button>
+            </div>
+            <p className="subtitle">{espSummary?.access_note ?? "Loading EFI System Partition…"}</p>
+
+            {espSummary && (
+              <div style={{ marginBottom: 14 }}>
+                <span className={`pill ${espSummary.has_opencore ? "ok" : "warn"}`}>
+                  OpenCore: {espSummary.has_opencore ? "Installed" : "Not Found"}
+                </span>
+                <span className="pill">Kexts: {espSummary.kexts.length}</span>
+                <span className="pill">SSDTs: {espSummary.ssdts.length}</span>
+                <span className="pill">Drivers: {espSummary.drivers.length}</span>
+              </div>
+            )}
+
+            <div className="form-grid">
+              <div className="field">
+                <label>boot-args</label>
+                <input value={editBootArgs} onChange={(e) => setEditBootArgs(e.target.value)} />
+              </div>
+              <div className="field">
+                <label>SMBIOS (SystemProductName)</label>
+                <input value={editSmbios} onChange={(e) => setEditSmbios(e.target.value)} />
+              </div>
+              <div className="field">
+                <label>SecureBootModel</label>
+                <input value={editSecureBoot} onChange={(e) => setEditSecureBoot(e.target.value)} />
+              </div>
+              <div className="field">
+                <label>csr-active-config (Base64)</label>
+                <input value={editCsr} onChange={(e) => setEditCsr(e.target.value)} />
+              </div>
+            </div>
+
+            <div className="row" style={{ marginBottom: 18 }}>
+              <button className="btn warn" disabled={busy} onClick={() => promptSaveBootConfig(bootModalDrive)}>
+                Backup &amp; Save config.plist
+              </button>
+            </div>
+
+            <div style={{ borderTop: "1px solid var(--border)", paddingTop: 14 }}>
+              <h3>Repair EFI or Prepare for macOS Version Update</h3>
+              <p className="subtitle">
+                Re-synthesizes a hardware-matched OpenCore 1.0.8 EFI for this computer and chosen macOS release, backs up the prior EFI, and preserves all APFS volumes.
+              </p>
+              <div className="row">
+                <select value={repairTargetMacos} onChange={(e) => setRepairTargetMacos(e.target.value)}>
+                  {MACOS_RELEASES.map((r) => (
+                    <option key={r.value} value={r.value}>{r.label}</option>
+                  ))}
+                </select>
+                <button className="btn" disabled={busy} onClick={() => promptRepairDriveEfi(bootModalDrive)}>
+                  Repair / Update OpenCore EFI
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CREATE NEW VM MODAL */}
+      {createVmOpen && (
+        <div className="modal-backdrop" onClick={() => setCreateVmOpen(false)}>
+          <div className="modal wide" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <h2>Create New macOS Virtual Machine</h2>
+              <button className="btn secondary sm" onClick={() => setCreateVmOpen(false)}>✕</button>
+            </div>
+            <div className="form-grid">
+              <div className="field">
+                <label>VM Name</label>
+                <input value={newVmName} onChange={(e) => setNewVmName(e.target.value)} />
+              </div>
+              <div className="field">
+                <label>macOS Release</label>
+                <select value={newVmOs} onChange={(e) => setNewVmOs(e.target.value)}>
+                  {MACOS_RELEASES.map((r) => (
+                    <option key={r.value} value={r.value}>{r.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label>Architecture</label>
+                <select value={newVmArch} onChange={(e) => setNewVmArch(e.target.value)}>
+                  <option value="auto">Auto (x86_64 for 12–26, arm64 for 27)</option>
+                  <option value="x86_64">x86_64 (WHPX Near-Bare-Metal + Metal GPU)</option>
+                  <option value="arm64">ARM64 (vmapple + Ambrosia + Metal GPU)</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>GPU / Display</label>
+                <select value={newVmGpu} onChange={(e) => setNewVmGpu(e.target.value)}>
+                  <option value="reims-vgpu">reims-vgpu (Vulkan Metal GPU)</option>
+                  <option value="vmware-svga">GTK Standard Display</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>vCPUs</label>
+                <input type="number" min={2} max={16} value={newVmCores} onChange={(e) => setNewVmCores(Number(e.target.value))} />
+              </div>
+              <div className="field">
+                <label>Memory (MB)</label>
+                <input type="number" min={4096} max={32768} step={2048} value={newVmRamMb} onChange={(e) => setNewVmRamMb(Number(e.target.value))} />
+              </div>
+              <div className="field">
+                <label>Disk Size (GB)</label>
+                <input type="number" min={32} step={16} value={newVmDiskGb} onChange={(e) => setNewVmDiskGb(Number(e.target.value))} />
+              </div>
+              <div className="field">
+                <label>Resolution</label>
+                <select value={newVmRes} onChange={(e) => setNewVmRes(e.target.value)}>
+                  <option value="1920x1080">1920×1080</option>
+                  <option value="2560x1440">2560×1440</option>
+                  <option value="1280x800">1280×800</option>
+                  <option value="3840x2160">3840×2160</option>
+                </select>
+              </div>
+            </div>
+            <div className="field" style={{ marginBottom: 14 }}>
+              <label>Optional OpenCore / Installer .img Path (defaults to Studio&apos;s built image)</label>
+              <input value={newVmBootImg} onChange={(e) => setNewVmBootImg(e.target.value)} placeholder="Leave blank to auto-attach workspace image" />
+            </div>
+            <div className="row" style={{ justifyContent: "flex-end" }}>
+              <button className="btn secondary" onClick={() => setCreateVmOpen(false)}>Cancel</button>
+              <button className="btn" onClick={runCreateVm} disabled={busy}>Create Virtual Machine</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ADVANCED EXISTING VM CONFIGURATION MODAL */}
+      {advVm && (
+        <div className="modal-backdrop" onClick={() => setAdvVm(null)}>
+          <div className="modal wide" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <h2>Advanced VM Configuration — {advVm.name}</h2>
+              <button className="btn secondary sm" onClick={() => setAdvVm(null)}>✕</button>
+            </div>
+            <div className="form-grid">
+              <div className="field">
+                <label>Display Name</label>
+                <input value={advName} onChange={(e) => setAdvName(e.target.value)} />
+              </div>
+              <div className="field">
+                <label>macOS Version</label>
+                <select value={advOs} onChange={(e) => setAdvOs(e.target.value)}>
+                  {MACOS_RELEASES.map((r) => (
+                    <option key={r.value} value={r.value}>{r.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label>Architecture</label>
+                <select value={advArch} onChange={(e) => setAdvArch(e.target.value)}>
+                  <option value="x86_64">x86_64 (WHPX / Q35)</option>
+                  <option value="arm64">arm64 (vmapple / Ambrosia)</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>GPU Mode</label>
+                <select value={advGpu} onChange={(e) => setAdvGpu(e.target.value)}>
+                  <option value="reims-vgpu">reims-vgpu (Vulkan Metal GUI)</option>
+                  <option value="vmware-svga">GTK Standard Display</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>vCPU Cores</label>
+                <input type="number" min={2} max={32} value={advCores} onChange={(e) => setAdvCores(Number(e.target.value))} />
+              </div>
+              <div className="field">
+                <label>Memory (MB)</label>
+                <input type="number" min={4096} max={65536} step={2048} value={advRamMb} onChange={(e) => setAdvRamMb(Number(e.target.value))} />
+              </div>
+              <div className="field">
+                <label>Resolution</label>
+                <select value={advRes} onChange={(e) => setAdvRes(e.target.value)}>
+                  <option value="1280x800">1280×800 (Fastest)</option>
+                  <option value="1920x1080">1920×1080 (Full HD)</option>
+                  <option value="2560x1440">2560×1440 (QHD)</option>
+                  <option value="3840x2160">3840×2160 (4K)</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>SSH Host Forward Port</label>
+                <input type="number" min={1024} max={65535} value={advSshPort} onChange={(e) => setAdvSshPort(Number(e.target.value))} />
+              </div>
+            </div>
+
+            <div className="field" style={{ marginBottom: 10 }}>
+              <label>Primary Virtual Disk Path</label>
+              <input value={advDiskPath} onChange={(e) => setAdvDiskPath(e.target.value)} />
+            </div>
+            <div className="field" style={{ marginBottom: 10 }}>
+              <label>OpenCore / Installer Boot Image (.img / .iso — x86_64)</label>
+              <input value={advBootImg} onChange={(e) => setAdvBootImg(e.target.value)} placeholder="Optional boot image path" />
+            </div>
+            {advArch === "arm64" && (
+              <div className="form-grid">
+                <div className="field">
+                  <label>ARM64 Auxiliary Disk (aux.img.trimmed)</label>
+                  <input value={advAuxPath} onChange={(e) => setAdvAuxPath(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label>Ambrosia Config Bundle (config-gui.cpio)</label>
+                  <input value={advCpioPath} onChange={(e) => setAdvCpioPath(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label>VirtualMac ECID</label>
+                  <input value={advEcid} onChange={(e) => setAdvEcid(e.target.value)} />
+                </div>
+              </div>
+            )}
+            <div className="field" style={{ marginBottom: 16 }}>
+              <label>Extra QEMU Command-Line Flags (space-separated)</label>
+              <input value={advExtraArgs} onChange={(e) => setAdvExtraArgs(e.target.value)} placeholder="e.g. -d guest_errors" />
+            </div>
+
+            <div className="row" style={{ justifyContent: "flex-end" }}>
+              <button className="btn secondary" onClick={() => setAdvVm(null)}>Cancel</button>
+              <button className="btn" onClick={saveAdvancedVmConfig} disabled={busy}>Save Configuration</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* VM CONSOLE LOGS MODAL */}
+      {vmLogs && (
+        <div className="modal-backdrop" onClick={() => setVmLogs(null)}>
+          <div className="modal wide" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <h2>VM Console Logs — {vmLogs.vm_id}</h2>
+              <button className="btn secondary sm" onClick={() => setVmLogs(null)}>✕</button>
+            </div>
+            {vmLogs.stderr_tail.length > 0 && (
+              <>
+                <h3>QEMU / Vulkan GPU stderr</h3>
+                <pre style={{ maxHeight: 160, marginBottom: 12 }}>{vmLogs.stderr_tail.join("\n")}</pre>
+              </>
+            )}
+            <h3>Guest Serial Console (serial.log)</h3>
+            <pre style={{ maxHeight: 260 }}>{vmLogs.serial_tail.join("\n") || "(no serial output yet)"}</pre>
+          </div>
+        </div>
+      )}
+
+      {/* SAFETY CONFIRMATION MODAL */}
       {confirmModal && (
         <div className="modal-backdrop" onClick={() => setConfirmModal(null)}>
           <div className={`modal ${confirmModal.severity}`} onClick={(e) => e.stopPropagation()}>
             <h2>{confirmModal.title}</h2>
-            <p>{confirmModal.description}</p>
+            <p className="subtitle">{confirmModal.description}</p>
             <div className="modal-details">
               {confirmModal.details.map((d, i) => (
                 <div key={i}>• {d}</div>
@@ -2237,21 +2032,19 @@ export default function App() {
             {confirmModal.requireTypedPhrase && (
               <div style={{ marginBottom: 14 }}>
                 <div style={{ fontSize: 12, color: "var(--red)", marginBottom: 6 }}>
-                  Type <strong>{confirmModal.requireTypedPhrase}</strong> below to confirm this permanent action:
+                  Type <strong>{confirmModal.requireTypedPhrase}</strong> to confirm:
                 </div>
                 <input
                   style={{ width: "100%" }}
                   autoFocus
-                  placeholder={`Type ${confirmModal.requireTypedPhrase} to proceed`}
+                  placeholder={`Type ${confirmModal.requireTypedPhrase}`}
                   value={typedConfirm}
                   onChange={(e) => setTypedConfirm(e.target.value)}
                 />
               </div>
             )}
             <div className="row" style={{ justifyContent: "flex-end" }}>
-              <button className="btn secondary" onClick={() => setConfirmModal(null)}>
-                Cancel
-              </button>
+              <button className="btn secondary" onClick={() => setConfirmModal(null)}>Cancel</button>
               <button
                 className={`btn ${confirmModal.severity === "danger" ? "danger" : "warn"}`}
                 disabled={confirmDisabled}
