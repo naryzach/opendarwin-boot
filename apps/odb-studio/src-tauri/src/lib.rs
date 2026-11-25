@@ -1,7 +1,7 @@
 use odb_fetch::{DownloadSummary, MacRecoveryBoard, RECOVERY_CATALOG};
 use odb_flash::{
-    ApfsFilePreview, BootConfigEditResult, BootConfigPatch, DriveBrowseResult,
-    EspBootConfigSummary, EspInstallSummary, FlashSummary, ImageBuildSummary,
+    ApfsFilePreview, BootConfigEditResult, BootConfigPatch, DriveBrowseResult, EspBackupInfo,
+    EspBootConfigSummary, EspInstallSummary, FlashSummary, ImageBuildSummary, MacBackupSummary,
     MacDriveInspectSummary, TargetDriveInfo,
 };
 use odb_kc::{AdHocSignSummary, AmbrosiaUnpackSummary, Im4pUnpackSummary, MachOInspectResult};
@@ -710,17 +710,28 @@ async fn cmd_repair_drive_efi(
     let ws = default_workspace_root(&app);
     let efi_out = ws.join("studio_efi");
     let cache_dir = ws.join("cache");
+    let backups_dir = ws.join("backups");
     let cat = ensure_catalog_file(&app, None);
     let _ = app.emit(
         "odb-status",
         format!(
-            "Synthesizing hardware-matched OpenCore EFI for {} and repairing {} ESP...",
+            "Backing up existing bootloader & synthesizing OpenCore 1.0.8 EFI for {} on {}...",
             target_macos, device_path
         ),
     );
     let app_clone = app.clone();
     let dev = device_path.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
+        // Automatic pre-install local bootloader backup (Clover / OpenCore / Apple EFI)
+        if let Ok(bkp) = odb_flash::backup_esp_bootloader(&dev, &backups_dir) {
+            let _ = app_clone.emit(
+                "odb-status",
+                format!(
+                    "Saved automatic {} bootloader backup ({} files) to {}",
+                    bkp.bootloader_kind, bkp.file_count, bkp.backup_dir
+                ),
+            );
+        }
         let prof = odb_probe::probe_host()?;
         let fw_dir = efi_out.join("firmware_tables");
         let detected_lpc = odb_probe::dump_firmware_tables(&fw_dir)
@@ -729,7 +740,7 @@ async fn cmd_repair_drive_efi(
         let plan = odb_solver::solve_build_plan(&prof, cat.as_deref(), &target_macos)?;
         let _ = app_clone.emit(
             "odb-status",
-            format!("Synthesized {} plan ({}); validating & installing to ESP...", plan.target_macos, plan.recommended_smbios),
+            format!("Synthesized {} plan ({}); bundling kexts, validating & installing to ESP...", plan.target_macos, plan.recommended_smbios),
         );
         odb_synth::synthesize_efi_bundle(&plan, detected_lpc.as_deref(), &efi_out, Some(&cache_dir))?;
         odb_flash::install_efi_to_esp(&dev, &efi_out)
@@ -740,8 +751,105 @@ async fn cmd_repair_drive_efi(
     let _ = app.emit(
         "odb-status",
         format!(
-            "Repaired/updated OpenCore EFI on {} ({} files installed, backup preserved)",
+            "Repaired/updated OpenCore EFI on {} ({} files installed, bootloader backup preserved)",
             res.device_path, res.files_copied
+        ),
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+async fn cmd_backup_esp(app: AppHandle, device_path: String) -> Result<EspBackupInfo, String> {
+    let backups_dir = default_workspace_root(&app).join("backups");
+    let _ = app.emit(
+        "odb-status",
+        format!("Backing up EFI bootloader partition from {}...", device_path),
+    );
+    let dev = device_path.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        odb_flash::backup_esp_bootloader(&dev, &backups_dir)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "odb-status",
+        format!(
+            "Saved {} EFI backup ({} files, {} bytes) -> {}",
+            res.bootloader_kind, res.file_count, res.total_bytes, res.backup_dir
+        ),
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+async fn cmd_list_esp_backups(app: AppHandle) -> Result<Vec<EspBackupInfo>, String> {
+    let backups_dir = default_workspace_root(&app).join("backups");
+    tauri::async_runtime::spawn_blocking(move || odb_flash::list_esp_backups(&backups_dir))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cmd_restore_esp(
+    app: AppHandle,
+    device_path: String,
+    backup_dir: String,
+) -> Result<EspInstallSummary, String> {
+    let _ = app.emit(
+        "odb-status",
+        format!("Restoring EFI bootloader backup {} -> {}...", backup_dir, device_path),
+    );
+    let dev = device_path.clone();
+    let pb = PathBuf::from(&backup_dir);
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        odb_flash::restore_esp_bootloader(&dev, &pb)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "odb-status",
+        format!(
+            "Restored {} bootloader files onto {} Partition {}",
+            res.files_copied, res.device_path, res.esp_partition_number
+        ),
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+async fn cmd_backup_macos(
+    app: AppHandle,
+    device_path: String,
+    mode: String,
+    dest_dir: Option<String>,
+) -> Result<MacBackupSummary, String> {
+    let backups_dir = dest_dir
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_workspace_root(&app).join("backups"));
+    let _ = app.emit(
+        "odb-status",
+        format!("Starting macOS {} backup of {}...", mode, device_path),
+    );
+    let app_clone = app.clone();
+    let dev = device_path.clone();
+    let mode_clone = mode.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        odb_flash::backup_macos_drive(&dev, &mode_clone, &backups_dir, |msg| {
+            let _ = app_clone.emit("odb-status", msg);
+        })
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "odb-status",
+        format!(
+            "macOS {} backup complete ({} files, {} bytes) -> {}",
+            res.mode, res.files_copied, res.total_bytes, res.backup_path
         ),
     );
     Ok(res)
@@ -1181,6 +1289,10 @@ pub fn run() {
             cmd_export_drive_file,
             cmd_edit_boot_config,
             cmd_repair_drive_efi,
+            cmd_backup_esp,
+            cmd_list_esp_backups,
+            cmd_restore_esp,
+            cmd_backup_macos,
             cmd_install_efi_to_esp,
             cmd_build_image,
             cmd_flash_usb,

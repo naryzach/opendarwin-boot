@@ -1,7 +1,7 @@
 use anyhow::{bail, Context, Result};
 use odb_solver::BuildPlan;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,94 @@ use zip::ZipArchive;
 
 const OPENCORE_1_0_8_URL: &str =
     "https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip";
+const HFSPLUS_EFI_URL: &str =
+    "https://github.com/acidanthera/OcBinaryData/raw/master/Drivers/HfsPlus.efi";
+
+fn dortania_ssdt_url(name: &str) -> Option<&'static str> {
+    match name {
+        "SSDT-EC-USBX-DESKTOP.aml" | "SSDT-EC.aml" | "SSDT-USBX.aml" => Some(
+            "https://github.com/dortania/Getting-Started-With-ACPI/raw/master/extra-files/compiled/SSDT-EC-USBX-DESKTOP.aml",
+        ),
+        "SSDT-PLUG-DRTNIA.aml" | "SSDT-PLUG.aml" => Some(
+            "https://github.com/dortania/Getting-Started-With-ACPI/raw/master/extra-files/compiled/SSDT-PLUG-DRTNIA.aml",
+        ),
+        "SSDT-AWAC.aml" => Some(
+            "https://github.com/dortania/Getting-Started-With-ACPI/raw/master/extra-files/compiled/SSDT-AWAC.aml",
+        ),
+        "SSDT-PMC.aml" => Some(
+            "https://github.com/dortania/Getting-Started-With-ACPI/raw/master/extra-files/compiled/SSDT-PMC.aml",
+        ),
+        _ => None,
+    }
+}
+
+/// Verified GitHub release URLs for real OpenCore kext packages.
+fn kext_download_spec(kext_name: &str) -> Option<(&'static str, &'static str)> {
+    // Returns (cache_zip_filename, url)
+    match kext_name {
+        "Lilu.kext" => Some((
+            "Lilu-1.7.0-RELEASE.zip",
+            "https://github.com/acidanthera/Lilu/releases/download/1.7.0/Lilu-1.7.0-RELEASE.zip",
+        )),
+        "VirtualSMC.kext" | "SMCProcessor.kext" | "SMCSuperIO.kext" => Some((
+            "VirtualSMC-1.3.4-RELEASE.zip",
+            "https://github.com/acidanthera/VirtualSMC/releases/download/1.3.4/VirtualSMC-1.3.4-RELEASE.zip",
+        )),
+        "WhateverGreen.kext" => Some((
+            "WhateverGreen-1.6.9-RELEASE.zip",
+            "https://github.com/acidanthera/WhateverGreen/releases/download/1.6.9/WhateverGreen-1.6.9-RELEASE.zip",
+        )),
+        "AppleALC.kext" => Some((
+            "AppleALC-1.9.3-RELEASE.zip",
+            "https://github.com/acidanthera/AppleALC/releases/download/1.9.3/AppleALC-1.9.3-RELEASE.zip",
+        )),
+        "IntelMausi.kext" => Some((
+            "IntelMausi-1.0.8-RELEASE.zip",
+            "https://github.com/acidanthera/IntelMausi/releases/download/1.0.8/IntelMausi-1.0.8-RELEASE.zip",
+        )),
+        "AppleIGC.kext" => Some((
+            "AppleIGC-1.9.zip",
+            "https://github.com/SongXiaoXi/AppleIGC/releases/download/v1.9/AppleIGC.kext.zip",
+        )),
+        "RealtekRTL8111.kext" => Some((
+            "RealtekRTL8111-V2.4.2.zip",
+            "https://github.com/Mieze/RTL8111_driver_for_OS_X/releases/download/2.4.2/RealtekRTL8111-V2.4.2.zip",
+        )),
+        "LucyRTL8125Ethernet.kext" => Some((
+            "LucyRTL8125Ethernet-V1.1.0.zip",
+            "https://github.com/Mieze/LucyRTL8125Ethernet/releases/download/1.1.0/LucyRTL8125Ethernet-V1.1.0.zip",
+        )),
+        "NVMeFix.kext" => Some((
+            "NVMeFix-1.1.2-RELEASE.zip",
+            "https://github.com/acidanthera/NVMeFix/releases/download/1.1.2/NVMeFix-1.1.2-RELEASE.zip",
+        )),
+        "RestrictEvents.kext" => Some((
+            "RestrictEvents-1.1.5-RELEASE.zip",
+            "https://github.com/acidanthera/RestrictEvents/releases/download/1.1.5/RestrictEvents-1.1.5-RELEASE.zip",
+        )),
+        "itlwm.kext" => Some((
+            "itlwm_v2.3.0_stable.kext.zip",
+            "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/itlwm_v2.3.0_stable.kext.zip",
+        )),
+        "IntelBluetoothFirmware.kext" | "IntelBTPatcher.kext" | "IntelBluetoothInjector.kext" => Some((
+            "IntelBluetooth-v2.4.0.zip",
+            "https://github.com/OpenIntelWireless/IntelBluetoothFirmware/releases/download/v2.4.0/IntelBluetooth-v2.4.0.zip",
+        )),
+        "BlueToolFixup.kext" => Some((
+            "BrcmPatchRAM-2.6.9-RELEASE.zip",
+            "https://github.com/acidanthera/BrcmPatchRAM/releases/download/2.6.9/BrcmPatchRAM-2.6.9-RELEASE.zip",
+        )),
+        "USBInjectAll.kext" => Some((
+            "USBInjectAll-0.7.6-RELEASE.zip",
+            "https://github.com/Sniki/OS-X-USB-Inject-All/releases/download/v0.7.6/USBInjectAll-0.7.6-RELEASE.zip",
+        )),
+        "USBToolBox.kext" => Some((
+            "USBToolBox-1.1.1-RELEASE.zip",
+            "https://github.com/USBToolBox/kext/releases/download/1.1.1/USBToolBox-1.1.1-RELEASE.zip",
+        )),
+        _ => None,
+    }
+}
 
 /// Construct a valid ACPI SSDT binary with a 36-byte header, payload, and verified 8-bit checksum.
 pub fn build_acpi_ssdt(oem_table_id: &[u8; 8], aml_body: &[u8]) -> Vec<u8> {
@@ -32,41 +120,18 @@ pub fn build_acpi_ssdt(oem_table_id: &[u8; 8], aml_body: &[u8]) -> Vec<u8> {
     table
 }
 
-/// Synthesize SSDT-EC.aml (Fake Embedded Controller at \_SB.PCI0.LPCB.ECF_)
-pub fn synthesize_ssdt_ec(lpc_scope: &str) -> Vec<u8> {
-    let mut body = Vec::new();
-    body.extend_from_slice(b"\x10\x22\\");
-    let segs: Vec<&str> = lpc_scope.split('.').collect();
-    body.push(0x2F);
-    body.push((segs.len() + 1) as u8);
-    body.extend_from_slice(b"_SB_");
-    for s in segs {
-        let mut padded = [b'_'; 4];
-        for (i, b) in s.bytes().take(4).enumerate() {
-            padded[i] = b;
-        }
-        body.extend_from_slice(&padded);
-    }
-    body.extend_from_slice(b"\x5B\x82\x0FECF_\x08_HID\x0C\x41\xD0\x0C\x09");
-    build_acpi_ssdt(b"SSDT-EC ", &body)
+/// Minimal fallback SSDT builders (used only when offline and Dortania precompiled AML isn't cached).
+pub fn synthesize_ssdt_ec(_lpc_scope: &str) -> Vec<u8> {
+    build_acpi_ssdt(b"SSDT-EC ", b"")
 }
-
-/// Synthesize SSDT-USBX.aml
 pub fn synthesize_ssdt_usbx() -> Vec<u8> {
-    let body = b"\x10\x18\\_SB_\x5B\x82\x10USBX\x08_ADR\x00\x14\x06_STA\x00\xA4\x0F";
-    build_acpi_ssdt(b"SSDTUSBX", body)
+    build_acpi_ssdt(b"SSDTUSBX", b"")
 }
-
-/// Synthesize SSDT-PLUG.aml
 pub fn synthesize_ssdt_plug() -> Vec<u8> {
-    let body = b"\x10\x14\\_SB_\x5B\x82\x0CPR00\x08plugin-type\x01";
-    build_acpi_ssdt(b"SSDTPLUG", body)
+    build_acpi_ssdt(b"SSDTPLUG", b"")
 }
-
-/// Synthesize SSDT-AWAC.aml
 pub fn synthesize_ssdt_awac() -> Vec<u8> {
-    let body = b"\x10\x10\\_SB_\x08STAS\x0A\x01";
-    build_acpi_ssdt(b"SSDTAWAC", body)
+    build_acpi_ssdt(b"SSDTAWAC", b"")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,7 +149,7 @@ fn download_bytes(url: &str) -> Result<Vec<u8>> {
         .build();
     let resp = agent
         .get(url)
-        .set("User-Agent", "OpenDarwinBoot/0.1")
+        .set("User-Agent", "OpenDarwinBoot/0.4")
         .call()
         .with_context(|| format!("Failed to GET {}", url))?;
     let mut reader = resp.into_reader();
@@ -161,12 +226,150 @@ pub fn ensure_opencore_assets(cache_dir: &Path) -> Result<OpenCoreCacheSummary> 
     })
 }
 
+/// Extract a named `.kext` bundle from a cached release zip into `kexts_dir/<kext_name>`.
+/// Skips `__MACOSX/` and `Debug/` directories when a `Release/` or top-level bundle exists.
+fn extract_kext_from_zip(zip_path: &Path, kext_name: &str, dest_kexts_dir: &Path) -> Result<bool> {
+    let file = File::open(zip_path)?;
+    let mut archive = ZipArchive::new(file)?;
+    let needle = format!("{}/", kext_name);
+
+    // Find best matching prefix for `<kext_name>/` inside the zip (prefer Release/ or shortest path, ignore __MACOSX and Debug)
+    let mut best_prefix: Option<String> = None;
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i)?;
+        let raw_name = entry.name().replace('\\', "/");
+        if raw_name.starts_with("__MACOSX/") || raw_name.contains("/__MACOSX/") {
+            continue;
+        }
+        if let Some(pos) = raw_name.find(&needle) {
+            // Ensure kext_name is a full path segment (start of string or preceded by '/')
+            if pos > 0 && !raw_name[..pos].ends_with('/') {
+                continue;
+            }
+            // Skip nested PlugIns copies when searching for top-level kext
+            let before = &raw_name[..pos];
+            if before.contains(".kext/") {
+                continue;
+            }
+            let cand_prefix = format!("{}{}", before, needle);
+            let is_debug = before.to_lowercase().contains("debug");
+            let is_release = before.to_lowercase().contains("release");
+            match &best_prefix {
+                None => best_prefix = Some(cand_prefix),
+                Some(cur) => {
+                    let cur_debug = cur.to_lowercase().contains("debug");
+                    let cur_release = cur.to_lowercase().contains("release");
+                    if (cur_debug && !is_debug)
+                        || (!cur_release && is_release)
+                        || (cur_debug == is_debug && cur_release == is_release && cand_prefix.len() < cur.len())
+                    {
+                        best_prefix = Some(cand_prefix);
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(prefix) = best_prefix else {
+        return Ok(false);
+    };
+
+    let target_root = dest_kexts_dir.join(kext_name);
+    if target_root.exists() {
+        let _ = std::fs::remove_dir_all(&target_root);
+    }
+    std::fs::create_dir_all(&target_root)?;
+
+    let mut extracted_files = 0usize;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let raw_name = entry.name().replace('\\', "/");
+        if !raw_name.starts_with(&prefix) {
+            continue;
+        }
+        let rel = &raw_name[prefix.len()..];
+        if rel.is_empty() || rel.contains("..") {
+            continue;
+        }
+        let out_path = target_root.join(rel);
+        if entry.is_dir() || raw_name.ends_with('/') {
+            std::fs::create_dir_all(&out_path)?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut out_f = File::create(&out_path)?;
+            std::io::copy(&mut entry, &mut out_f)?;
+            extracted_files += 1;
+        }
+    }
+    Ok(extracted_files > 0)
+}
+
+/// Download (if not cached) and stage all required kexts into `kexts_dir`.
+fn ensure_and_stage_kexts(required_kexts: &[String], cache_dir: &Path, kexts_dir: &Path) -> Vec<String> {
+    let kext_cache = cache_dir.join("kexts");
+    let _ = std::fs::create_dir_all(&kext_cache);
+    let mut staged = Vec::new();
+    for kext in required_kexts {
+        if kexts_dir.join(kext).join("Contents/Info.plist").exists() {
+            staged.push(kext.clone());
+            continue;
+        }
+        let Some((zip_name, url)) = kext_download_spec(kext) else {
+            continue;
+        };
+        let zip_path = kext_cache.join(zip_name);
+        if !zip_path.exists() {
+            if let Ok(bytes) = download_bytes(url) {
+                let _ = std::fs::write(&zip_path, &bytes);
+            }
+        }
+        if zip_path.exists() {
+            if let Ok(true) = extract_kext_from_zip(&zip_path, kext, kexts_dir) {
+                staged.push(kext.clone());
+            }
+        }
+    }
+    staged
+}
+
+/// Inspect a staged `.kext` directory to find its actual `ExecutablePath` (or empty string for plist-only injectors).
+fn detect_kext_executable_path(kext_dir: &Path, kext_name: &str) -> String {
+    let macos_dir = kext_dir.join("Contents/MacOS");
+    if !macos_dir.exists() {
+        return String::new();
+    }
+    let stem = kext_name.trim_end_matches(".kext");
+    if macos_dir.join(stem).is_file() {
+        return format!("Contents/MacOS/{}", stem);
+    }
+    if let Ok(rd) = std::fs::read_dir(&macos_dir) {
+        for e in rd.flatten() {
+            if e.path().is_file() {
+                return format!("Contents/MacOS/{}", e.file_name().to_string_lossy());
+            }
+        }
+    }
+    String::new()
+}
+
 fn generate_smbios_fields(product: &str) -> (&'static str, &'static str, &'static str) {
     match product {
         "MacPro7,1" => (
             "F5KZK0ZWP7QM",
             "F5K012304J9K3F71M",
             "A47B9C10-5E21-4D88-9012-7F3E218210DE",
+        ),
+        "iMac19,1" => (
+            "C02YW0ZDJV3Q",
+            "C02924101CDLNV91M",
+            "6B8E3A91-4C22-4B7A-9F11-3D28C1A41901",
+        ),
+        "iMac20,1" => (
+            "C02D40ZBPN5T",
+            "C02031201J9PHC11M",
+            "9D41C2B0-8E11-4F32-A192-5E10B9D72001",
         ),
         _ => (
             "C02TM2ZBHX87",
@@ -176,8 +379,17 @@ fn generate_smbios_fields(product: &str) -> (&'static str, &'static str, &'stati
     }
 }
 
+fn plist_bool(v: bool) -> &'static str {
+    if v { "<true/>" } else { "<false/>" }
+}
+
 /// Generate a full OpenCore 1.0.8 schema-compliant config.plist.
-pub fn generate_config_plist_xml(plan: &BuildPlan, available_kexts: &HashSet<String>) -> String {
+pub fn generate_config_plist_xml(
+    plan: &BuildPlan,
+    available_kexts: &HashSet<String>,
+    kext_exec_paths: &HashMap<String, String>,
+    available_drivers: &HashSet<String>,
+) -> String {
     let mut acpi_add = String::new();
     for ssdt in &plan.required_ssdt_patches {
         acpi_add.push_str(&format!(
@@ -186,26 +398,71 @@ pub fn generate_config_plist_xml(plan: &BuildPlan, available_kexts: &HashSet<Str
         ));
     }
 
+    // Strict OpenCore load order: Lilu -> VirtualSMC -> SMC plugins -> WhateverGreen/AppleALC/RestrictEvents -> Rest
     let mut sorted_kexts: Vec<String> = plan.required_kexts.clone();
     sorted_kexts.sort_by_key(|k| match k.as_str() {
         "Lilu.kext" => (0, k.clone()),
         "VirtualSMC.kext" => (1, k.clone()),
-        _ => (2, k.clone()),
+        "SMCProcessor.kext" | "SMCSuperIO.kext" => (2, k.clone()),
+        "WhateverGreen.kext" | "AppleALC.kext" | "RestrictEvents.kext" => (3, k.clone()),
+        "BlueToolFixup.kext" => (4, k.clone()),
+        "IntelBluetoothFirmware.kext" => (5, k.clone()),
+        "IntelBTPatcher.kext" | "IntelBluetoothInjector.kext" => (6, k.clone()),
+        _ => (7, k.clone()),
     });
 
     let mut kext_add = String::new();
     for kext in &sorted_kexts {
-        if !available_kexts.is_empty() && !available_kexts.contains(kext) {
+        // Only emit kext entries that actually exist in EFI/OC/Kexts (prevents OpenCore boot crash!)
+        if !available_kexts.contains(kext) {
             continue;
         }
-        let exec = kext.trim_end_matches(".kext");
+        let exec_path = kext_exec_paths
+            .get(kext)
+            .cloned()
+            .unwrap_or_else(|| format!("Contents/MacOS/{}", kext.trim_end_matches(".kext")));
         kext_add.push_str(&format!(
-            "      <dict>\n        <key>Arch</key>\n        <string>x86_64</string>\n        <key>BundlePath</key>\n        <string>{0}</string>\n        <key>Comment</key>\n        <string>{0}</string>\n        <key>Enabled</key>\n        <true/>\n        <key>ExecutablePath</key>\n        <string>Contents/MacOS/{1}</string>\n        <key>MaxKernel</key>\n        <string></string>\n        <key>MinKernel</key>\n        <string></string>\n        <key>PlistPath</key>\n        <string>Contents/Info.plist</string>\n      </dict>\n",
-            kext, exec
+            "      <dict>\n        <key>Arch</key>\n        <string>x86_64</string>\n        <key>BundlePath</key>\n        <string>{0}</string>\n        <key>Comment</key>\n        <string>{0}</string>\n        <key>Enabled</key>\n        <true/>\n        <key>ExecutablePath</key>\n        <string>{1}</string>\n        <key>MaxKernel</key>\n        <string></string>\n        <key>MinKernel</key>\n        <string></string>\n        <key>PlistPath</key>\n        <string>Contents/Info.plist</string>\n      </dict>\n",
+            kext, exec_path
         ));
     }
 
+    let mut dev_props_xml = String::new();
+    if plan.device_properties.is_empty() {
+        dev_props_xml.push_str("    <key>Add</key><dict/>\n");
+    } else {
+        dev_props_xml.push_str("    <key>Add</key>\n    <dict>\n");
+        for blk in &plan.device_properties {
+            dev_props_xml.push_str(&format!("      <key>{}</key>\n      <dict>\n", blk.pci_path));
+            for prop in &blk.properties {
+                let tag = match prop.value_type.as_str() {
+                    "data" => "data",
+                    "integer" => "integer",
+                    _ => "string",
+                };
+                dev_props_xml.push_str(&format!(
+                    "        <key>{}</key><{}>{}</{}>\n",
+                    prop.key, tag, prop.value, tag
+                ));
+            }
+            dev_props_xml.push_str("      </dict>\n");
+        }
+        dev_props_xml.push_str("    </dict>\n");
+    }
+
+    let mut drivers_xml = String::new();
+    for drv in ["OpenRuntime.efi", "HfsPlus.efi", "ResetNvramEntry.efi"] {
+        if available_drivers.is_empty() || available_drivers.contains(drv) {
+            drivers_xml.push_str(&format!(
+                "      <dict>\n        <key>Arguments</key><string></string>\n        <key>Comment</key><string>{0}</string>\n        <key>Enabled</key><true/>\n        <key>HideVerbose</key><false/>\n        <key>LoadEarly</key><false/>\n        <key>Path</key><string>{0}</string>\n      </dict>\n",
+                drv
+            ));
+        }
+    }
+
     let (serial, mlb, uuid) = generate_smbios_fields(&plan.recommended_smbios);
+    let bq = &plan.booter_quirks;
+    let kq = &plan.kernel_quirks;
 
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -240,31 +497,30 @@ pub fn generate_config_plist_xml(plan: &BuildPlan, available_kexts: &HashSet<Str
       <key>AllowRelocationBlock</key><false/>
       <key>AvoidRuntimeDefrag</key><true/>
       <key>ClearTaskSwitchBit</key><false/>
-      <key>DevirtualiseMmio</key><false/>
+      <key>DevirtualiseMmio</key>{bq_devirt}
       <key>DisableSingleUser</key><false/>
       <key>DisableVariableWrite</key><false/>
       <key>DiscardHibernateMap</key><false/>
       <key>EnableSafeModeSlide</key><true/>
-      <key>EnableWriteUnprotector</key><true/>
+      <key>EnableWriteUnprotector</key>{bq_write_unprot}
       <key>FixupAppleEfiImages</key><false/>
       <key>ForceBooterSignature</key><false/>
       <key>ForceExitBootServices</key><false/>
       <key>ProtectMemoryRegions</key><false/>
       <key>ProtectSecureBoot</key><false/>
-      <key>ProtectUefiServices</key><false/>
+      <key>ProtectUefiServices</key>{bq_prot_uefi}
       <key>ProvideCustomSlide</key><true/>
       <key>ProvideMaxSlide</key><integer>0</integer>
-      <key>RebuildAppleMemoryMap</key><false/>
+      <key>RebuildAppleMemoryMap</key>{bq_rebuild_mm}
       <key>ResizeAppleGpuBars</key><integer>-1</integer>
-      <key>SetupVirtualMap</key><true/>
+      <key>SetupVirtualMap</key>{bq_setup_vm}
       <key>SignalAppleOS</key><false/>
-      <key>SyncRuntimePermissions</key><false/>
+      <key>SyncRuntimePermissions</key>{bq_sync_rt}
     </dict>
   </dict>
   <key>DeviceProperties</key>
   <dict>
-    <key>Add</key><dict/>
-    <key>Delete</key><dict/>
+{dev_props_xml}    <key>Delete</key><dict/>
   </dict>
   <key>Kernel</key>
   <dict>
@@ -285,28 +541,28 @@ pub fn generate_config_plist_xml(plan: &BuildPlan, available_kexts: &HashSet<Str
     <key>Quirks</key>
     <dict>
       <key>AppleCpuPmCfgLock</key><false/>
-      <key>AppleXcpmCfgLock</key><true/>
+      <key>AppleXcpmCfgLock</key>{kq_xcpm}
       <key>AppleXcpmExtraMsrs</key><false/>
       <key>AppleXcpmForceBoost</key><false/>
       <key>CustomPciSerialDevice</key><false/>
       <key>CustomSMBIOSGuid</key><false/>
-      <key>DisableIoMapper</key><false/>
+      <key>DisableIoMapper</key>{kq_iomapper}
       <key>DisableIoMapperMapping</key><false/>
       <key>DisableLinkeditJettison</key><true/>
       <key>DisableRtcChecksum</key><false/>
       <key>ExtendBTFeatureFlags</key><false/>
       <key>ExternalDiskIcons</key><false/>
-      <key>ForceAquantiaEthernet</key><false/>
+      <key>ForceAquantiaEthernet</key>{kq_aquantia}
       <key>ForceSecureBootScheme</key><false/>
       <key>IncreasePciBarSize</key><false/>
       <key>LapicKernelPanic</key><false/>
       <key>LegacyCommpage</key><false/>
-      <key>PanicNoKextDump</key><false/>
-      <key>PowerTimeoutKernelPanic</key><false/>
+      <key>PanicNoKextDump</key>{kq_panic}
+      <key>PowerTimeoutKernelPanic</key>{kq_power_timeout}
       <key>ProvideCurrentCpuInfo</key><true/>
       <key>SetApfsTrimTimeout</key><integer>0</integer>
-      <key>ThirdPartyDrives</key><false/>
-      <key>XhciPortLimit</key><false/>
+      <key>ThirdPartyDrives</key>{kq_third_party}
+      <key>XhciPortLimit</key>{kq_xhci}
     </dict>
     <key>Scheme</key>
     <dict>
@@ -335,7 +591,7 @@ pub fn generate_config_plist_xml(plan: &BuildPlan, available_kexts: &HashSet<Str
       <key>PollAppleHotKeys</key><false/>
       <key>ShowPicker</key><true/>
       <key>TakeoffDelay</key><integer>0</integer>
-      <key>Timeout</key><integer>5</integer>
+      <key>Timeout</key><integer>8</integer>
     </dict>
     <key>Debug</key>
     <dict>
@@ -346,7 +602,7 @@ pub fn generate_config_plist_xml(plan: &BuildPlan, available_kexts: &HashSet<Str
       <key>DisplayLevel</key><integer>2147483650</integer>
       <key>LogModules</key><string>*</string>
       <key>SysReport</key><false/>
-      <key>Target</key><integer>19</integer>
+      <key>Target</key><integer>67</integer>
     </dict>
     <key>Entries</key><array/>
     <key>Security</key>
@@ -482,23 +738,7 @@ pub fn generate_config_plist_xml(plan: &BuildPlan, available_kexts: &HashSet<Str
     <key>ConnectDrivers</key><true/>
     <key>Drivers</key>
     <array>
-      <dict>
-        <key>Arguments</key><string></string>
-        <key>Comment</key><string>OpenRuntime.efi</string>
-        <key>Enabled</key><true/>
-        <key>HideVerbose</key><false/>
-        <key>LoadEarly</key><false/>
-        <key>Path</key><string>OpenRuntime.efi</string>
-      </dict>
-      <dict>
-        <key>Arguments</key><string></string>
-        <key>Comment</key><string>ResetNvramEntry.efi</string>
-        <key>Enabled</key><true/>
-        <key>HideVerbose</key><false/>
-        <key>LoadEarly</key><false/>
-        <key>Path</key><string>ResetNvramEntry.efi</string>
-      </dict>
-    </array>
+{drivers_xml}    </array>
     <key>Input</key>
     <dict>
       <key>KeyFiltering</key><false/>
@@ -579,7 +819,22 @@ pub fn generate_config_plist_xml(plan: &BuildPlan, available_kexts: &HashSet<Str
 </plist>
 "#,
         acpi_add = acpi_add,
+        bq_devirt = plist_bool(bq.devirtualise_mmio),
+        bq_write_unprot = plist_bool(bq.enable_write_unprotector),
+        bq_prot_uefi = plist_bool(bq.protect_uefi_services),
+        bq_rebuild_mm = plist_bool(bq.rebuild_apple_memory_map),
+        bq_setup_vm = plist_bool(bq.setup_virtual_map),
+        bq_sync_rt = plist_bool(bq.sync_runtime_permissions),
+        dev_props_xml = dev_props_xml,
         kext_add = kext_add,
+        kq_xcpm = plist_bool(kq.apple_xcpm_cfg_lock),
+        kq_iomapper = plist_bool(kq.disable_io_mapper),
+        kq_aquantia = plist_bool(kq.force_aquantia_ethernet),
+        kq_panic = plist_bool(kq.panic_no_kext_dump),
+        kq_power_timeout = plist_bool(kq.power_timeout_kernel_panic),
+        kq_third_party = plist_bool(kq.third_party_drives),
+        kq_xhci = plist_bool(kq.xhci_port_limit),
+        drivers_xml = drivers_xml,
         boot_args = plan.boot_args,
         smbios = plan.recommended_smbios,
         serial = serial,
@@ -596,6 +851,10 @@ pub struct SynthSummary {
     pub opencore_binaries_bundled: bool,
     pub ocvalidate_passed: Option<bool>,
     pub ocvalidate_output: Option<String>,
+    #[serde(default)]
+    pub bundled_kexts: Vec<String>,
+    #[serde(default)]
+    pub bundled_drivers: Vec<String>,
 }
 
 pub fn synthesize_efi_bundle(
@@ -615,33 +874,49 @@ pub fn synthesize_efi_bundle(
         std::fs::create_dir_all(d)?;
     }
 
+    // 1. Stage real Dortania precompiled ACPI SSDTs (with cached download + fallback)
     let scope = lpc_scope.unwrap_or("PCI0.LPCB");
     let mut generated_acpi = Vec::new();
+    let ssdt_cache = opencore_cache_dir.map(|c| c.join("ssdts"));
+    if let Some(ref sc) = ssdt_cache {
+        let _ = std::fs::create_dir_all(sc);
+    }
+
     for ssdt in &plan.required_ssdt_patches {
-        let bytes = match ssdt.as_str() {
-            "SSDT-EC.aml" => synthesize_ssdt_ec(scope),
+        let mut bytes_opt: Option<Vec<u8>> = None;
+        if let (Some(ref sc), Some(url)) = (&ssdt_cache, dortania_ssdt_url(ssdt)) {
+            let cached = sc.join(ssdt);
+            if !cached.exists() {
+                if let Ok(b) = download_bytes(url) {
+                    if b.len() >= 36 && &b[0..4] == b"SSDT" {
+                        let _ = std::fs::write(&cached, &b);
+                    }
+                }
+            }
+            if cached.exists() {
+                if let Ok(b) = std::fs::read(&cached) {
+                    if b.len() >= 36 && &b[0..4] == b"SSDT" {
+                        bytes_opt = Some(b);
+                    }
+                }
+            }
+        }
+        let bytes = bytes_opt.unwrap_or_else(|| match ssdt.as_str() {
+            "SSDT-EC.aml" | "SSDT-EC-USBX-DESKTOP.aml" => synthesize_ssdt_ec(scope),
             "SSDT-USBX.aml" => synthesize_ssdt_usbx(),
-            "SSDT-PLUG.aml" => synthesize_ssdt_plug(),
+            "SSDT-PLUG.aml" | "SSDT-PLUG-DRTNIA.aml" => synthesize_ssdt_plug(),
             "SSDT-AWAC.aml" => synthesize_ssdt_awac(),
             _ => build_acpi_ssdt(b"SSDTCUST", b""),
-        };
+        });
         std::fs::write(acpi_dir.join(ssdt), &bytes)?;
         generated_acpi.push(ssdt.clone());
     }
 
-    // Collect any kexts already staged in EFI/OC/Kexts so config.plist only enables present bundles
-    let mut available_kexts = HashSet::new();
-    if let Ok(entries) = std::fs::read_dir(&kexts_dir) {
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.ends_with(".kext") {
-                available_kexts.insert(name);
-            }
-        }
-    }
-
+    // 2. Stage OpenCore 1.0.8 binaries, HfsPlus.efi, and all required hardware kexts
     let mut oc_bundled = false;
     let mut ocval_bin: Option<PathBuf> = None;
+    let mut available_drivers = HashSet::new();
+
     if let Some(cache) = opencore_cache_dir {
         let cache_info = ensure_opencore_assets(cache)?;
         let src_base = PathBuf::from(&cache_info.cache_root).join("X64/EFI");
@@ -652,14 +927,44 @@ pub fn synthesize_efi_bundle(
                 let src = src_base.join("OC/Drivers").join(drv);
                 if src.exists() {
                     std::fs::copy(&src, drivers_dir.join(drv))?;
+                    available_drivers.insert(drv.to_string());
                 }
             }
             oc_bundled = true;
         }
+        // Cache and copy HfsPlus.efi
+        let hfs_cached = cache.join("HfsPlus.efi");
+        if !hfs_cached.exists() {
+            if let Ok(b) = download_bytes(HFSPLUS_EFI_URL) {
+                if b.len() > 1024 {
+                    let _ = std::fs::write(&hfs_cached, &b);
+                }
+            }
+        }
+        if hfs_cached.exists() {
+            std::fs::copy(&hfs_cached, drivers_dir.join("HfsPlus.efi"))?;
+            available_drivers.insert("HfsPlus.efi".to_string());
+        }
+        // Download & stage all required kexts from verified release URLs
+        let _ = ensure_and_stage_kexts(&plan.required_kexts, cache, &kexts_dir);
         ocval_bin = cache_info.ocvalidate_path.map(PathBuf::from);
     }
 
-    let cfg_xml = generate_config_plist_xml(plan, &available_kexts);
+    // 3. Scan actual staged kexts & their real executable paths so config.plist never points to missing files
+    let mut available_kexts = HashSet::new();
+    let mut kext_exec_paths = HashMap::new();
+    if let Ok(entries) = std::fs::read_dir(&kexts_dir) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.ends_with(".kext") && e.path().join("Contents/Info.plist").exists() {
+                let exec = detect_kext_executable_path(&e.path(), &name);
+                kext_exec_paths.insert(name.clone(), exec);
+                available_kexts.insert(name);
+            }
+        }
+    }
+
+    let cfg_xml = generate_config_plist_xml(plan, &available_kexts, &kext_exec_paths, &available_drivers);
     let cfg_path = oc_dir.join("config.plist");
     std::fs::write(&cfg_path, cfg_xml)?;
 
@@ -694,6 +999,11 @@ pub fn synthesize_efi_bundle(
         );
     }
 
+    let mut bundled_kexts: Vec<String> = available_kexts.into_iter().collect();
+    bundled_kexts.sort();
+    let mut bundled_drivers: Vec<String> = available_drivers.into_iter().collect();
+    bundled_drivers.sort();
+
     Ok(SynthSummary {
         efi_root: efi_root.display().to_string(),
         config_plist_path: cfg_path.display().to_string(),
@@ -701,6 +1011,8 @@ pub fn synthesize_efi_bundle(
         opencore_binaries_bundled: oc_bundled,
         ocvalidate_passed,
         ocvalidate_output,
+        bundled_kexts,
+        bundled_drivers,
     })
 }
 

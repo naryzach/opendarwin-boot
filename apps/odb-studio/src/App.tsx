@@ -42,12 +42,50 @@ interface HardwareProfile {
   gpus: GpuDevice[];
 }
 
+interface HardwareDriverItem {
+  category: string;
+  device_name: string;
+  pci_id: string;
+  status: string;
+  assigned_driver: string;
+  notes: string;
+}
+
 interface BuildPlan {
   target_macos: string;
   recommended_smbios: string;
   boot_args: string;
   required_ssdt_patches: string[];
   required_kexts: string[];
+  warnings_and_actions?: string[];
+  hardware_compatibility?: HardwareDriverItem[];
+  bios_checklist?: string[];
+}
+
+interface EspBackupInfo {
+  id: string;
+  created_at_epoch: number;
+  device_path: string;
+  drive_model: string;
+  esp_partition_number: number;
+  bootloader_kind: string;
+  file_count: number;
+  total_bytes: number;
+  backup_dir: string;
+  top_level_efi_dirs: string[];
+}
+
+interface MacBackupSummary {
+  id: string;
+  created_at_epoch: number;
+  device_path: string;
+  drive_model: string;
+  mode: string;
+  backup_path: string;
+  files_copied: number;
+  total_bytes: number;
+  skipped_items: string[];
+  notes: string[];
 }
 
 interface PartitionInfo {
@@ -262,12 +300,14 @@ interface PendingConfirm {
 }
 
 const MACOS_RELEASES = [
+  { value: "catalina-10.15", label: "macOS Catalina 10.15 (x86_64 · Legacy/Upgrade)" },
+  { value: "bigsur-11", label: "macOS Big Sur 11 (x86_64)" },
   { value: "monterey-12.7", label: "macOS Monterey 12.7 (x86_64)" },
   { value: "ventura-13.6", label: "macOS Ventura 13.6 (x86_64)" },
   { value: "sonoma-14", label: "macOS Sonoma 14 (x86_64 / arm64)" },
   { value: "sequoia-15", label: "macOS Sequoia 15 (x86_64 / arm64)" },
-  { value: "tahoe-26", label: "macOS Tahoe 26 (x86_64 WHPX + Metal)" },
-  { value: "goldengate-27", label: "macOS 27 Golden Gate (arm64 vmapple)" },
+  { value: "tahoe-26", label: "macOS Tahoe 26 (Final Intel x86_64 + Metal)" },
+  { value: "goldengate-27", label: "macOS 27 Golden Gate (arm64 vmapple VM)" },
 ];
 
 const QUICK_JUMPS_APFS = [
@@ -301,12 +341,14 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [statusLine, setStatusLine] = useState("Ready");
   const [cliExpanded, setCliExpanded] = useState(false);
-  const [logs, setLogs] = useState<string[]>(["[init] OpenDarwinBoot Studio v0.3.0 ready."]);
+  const [logs, setLogs] = useState<string[]>(["[init] OpenDarwinBoot Studio v0.4.0 ready."]);
   const [flashPct, setFlashPct] = useState<number | null>(null);
 
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [profile, setProfile] = useState<HardwareProfile | null>(null);
   const [plan, setPlan] = useState<BuildPlan | null>(null);
+  const [espBackups, setEspBackups] = useState<EspBackupInfo[]>([]);
+  const [lastMacBackup, setLastMacBackup] = useState<MacBackupSummary | null>(null);
 
   // Boot & EFI Builder state
   const [targetMacOS, setTargetMacOS] = useState("tahoe-26");
@@ -458,13 +500,110 @@ export default function App() {
     };
   }, []);
 
+  async function refreshEspBackups() {
+    try {
+      const list = await invoke<EspBackupInfo[]>("cmd_list_esp_backups");
+      setEspBackups(list);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function runBackupEsp(drive: TargetDriveInfo) {
+    setBusy(true);
+    try {
+      const bkp = await invoke<EspBackupInfo>("cmd_backup_esp", { devicePath: drive.device_path });
+      await refreshEspBackups();
+      setStatusLine(`Backed up ${bkp.bootloader_kind} (${bkp.file_count} files) from ${drive.model}`);
+    } catch (e) {
+      setStatusLine(`EFI backup error: ${String(e)}`);
+      appendLog(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function promptRestoreEsp(backup: EspBackupInfo, targetDev: string) {
+    requestConfirm({
+      severity: "warn",
+      title: `Restore ${backup.bootloader_kind} Backup onto ${targetDev}?`,
+      description:
+        "Restores the saved EFI bootloader backup onto the drive's EFI System Partition. Existing EFI is renamed to EFI.odb-backup-* first; APFS macOS data is untouched.",
+      details: [
+        `Backup: ${backup.id} (${backup.bootloader_kind}, ${backup.file_count} files)`,
+        `Target Drive: ${targetDev}`,
+      ],
+      confirmLabel: "Restore Bootloader Backup",
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          await invoke("cmd_restore_esp", {
+            devicePath: targetDev,
+            backupDir: backup.backup_dir,
+          });
+          setStatusLine(`Restored ${backup.bootloader_kind} onto ${targetDev}`);
+        } catch (e) {
+          setStatusLine(`Restore error: ${String(e)}`);
+          appendLog(String(e));
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  }
+
+  function promptBackupMacos(drive: TargetDriveInfo, mode: "user_data" | "raw_esp") {
+    requestConfirm({
+      severity: "warn",
+      title:
+        mode === "user_data"
+          ? `Back Up macOS User Data from ${drive.model}?`
+          : `Create Raw EFI Partition Snapshot (.img) of ${drive.model}?`,
+      description:
+        mode === "user_data"
+          ? "Read-only APFS backup of /Users home directories (Desktop, Documents, Downloads, dotfiles, Clover/EFI backups) + SystemVersion.plist into your Studio backups folder."
+          : "Creates an exact sector-by-sector .img snapshot of the drive's FAT32 EFI System Partition in your Studio backups folder.",
+      details: [
+        `Source Drive: ${drive.device_path} (${drive.model})`,
+        `Mode: ${mode === "user_data" ? "APFS User Data & Configs (read-only)" : "Raw ESP .img snapshot (read-only)"}`,
+      ],
+      confirmLabel: "Start Backup",
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          const sum = await invoke<MacBackupSummary>("cmd_backup_macos", {
+            devicePath: drive.device_path,
+            mode,
+            destDir: null,
+          });
+          setLastMacBackup(sum);
+          setStatusLine(`Backup saved (${sum.files_copied} files, ${fmtBytes(sum.total_bytes)})`);
+        } catch (e) {
+          setStatusLine(`macOS backup error: ${String(e)}`);
+          appendLog(String(e));
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  }
+
   useEffect(() => {
     if (page === "vms") refreshVms();
-    if ((page === "drives" || page === "builder") && drives.length === 0) refreshDrives();
+    if (page === "drives") {
+      if (drives.length === 0) refreshDrives();
+      refreshEspBackups();
+    }
+    if (page === "builder" && drives.length === 0) refreshDrives();
   }, [page]);
 
   useEffect(() => {
     updateDefaultExportPath(targetMacOS, exportFormat);
+    if (profile) {
+      invoke<BuildPlan>("cmd_solve_plan", { targetMacos: targetMacOS, catalogPath: null })
+        .then((b) => setPlan(b))
+        .catch(() => {});
+    }
   }, [targetMacOS, exportFormat]);
 
   function requestConfirm(cfg: PendingConfirm) {
@@ -1079,7 +1218,7 @@ export default function App() {
           <div className="brand-mark">OD</div>
           <div className="brand-text">
             <strong>OpenDarwinBoot</strong>
-            <span>Studio v0.3.0</span>
+            <span>Studio v0.4.0</span>
           </div>
         </div>
 
@@ -1375,6 +1514,68 @@ export default function App() {
                   </div>
                 </div>
               )}
+
+              <div className="card">
+                <div className="card-header">
+                  <h2>Hardware Driver Compatibility &amp; BIOS Checklist ({targetMacOS})</h2>
+                  <button className="btn secondary sm" onClick={runScanMachine} disabled={busy}>
+                    {plan ? "Refresh Plan" : "Scan Hardware"}
+                  </button>
+                </div>
+                {plan?.hardware_compatibility && plan.hardware_compatibility.length > 0 ? (
+                  <>
+                    <div style={{ marginBottom: 10 }}>
+                      <span className="pill ok">SMBIOS: {plan.recommended_smbios}</span>
+                      <span className="pill">boot-args: {plan.boot_args}</span>
+                    </div>
+                    <div style={{ display: "grid", gap: 8, marginBottom: 14 }}>
+                      {plan.hardware_compatibility.map((item, idx) => (
+                        <div key={idx} className="item-card" style={{ marginBottom: 0, padding: "10px 12px" }}>
+                          <div className="row" style={{ justifyContent: "space-between", marginBottom: 4 }}>
+                            <div>
+                              <strong>{item.category}:</strong> {item.device_name}{" "}
+                              <span style={{ color: "var(--muted)", fontSize: 12 }}>({item.pci_id})</span>
+                            </div>
+                            <span
+                              className={`pill ${
+                                item.status === "supported"
+                                  ? "ok"
+                                  : item.status === "quirk_needed"
+                                    ? "warn"
+                                    : "danger"
+                              }`}
+                            >
+                              {item.status === "supported"
+                                ? "Supported"
+                                : item.status === "quirk_needed"
+                                  ? "BIOS / Quirk"
+                                  : "Disabled / No Driver"}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 12, color: "var(--accent)", marginBottom: 2 }}>
+                            Driver: {item.assigned_driver}
+                          </div>
+                          <div style={{ fontSize: 12, color: "var(--muted)" }}>{item.notes}</div>
+                        </div>
+                      ))}
+                    </div>
+                    {plan.bios_checklist && plan.bios_checklist.length > 0 && (
+                      <div className="item-card" style={{ marginBottom: 0 }}>
+                        <strong style={{ display: "block", marginBottom: 6 }}>Required BIOS / UEFI Settings for This Computer</strong>
+                        <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: "var(--muted)", lineHeight: 1.7 }}>
+                          {plan.bios_checklist.map((b, i) => (
+                            <li key={i}>{b}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p className="subtitle" style={{ marginBottom: 0 }}>
+                    Click <strong>Scan Hardware</strong> to audit every CPU, GPU, Ethernet, Wi-Fi/BT, Audio, NVMe, and USB device on this machine and preview the exact drivers &amp; BIOS checklist for <code>{targetMacOS}</code>.
+                  </p>
+                )}
+              </div>
             </>
           )}
 
@@ -1430,14 +1631,71 @@ export default function App() {
                           Open File Explorer ↗
                         </button>
                       )}
-                      {!d.is_system_disk && d.has_efi_partition && (
+                      {(!d.is_system_disk || profile?.os_host === "macos") && d.has_efi_partition && (
                         <button className="btn secondary sm" onClick={() => openBootConfigModal(d)} disabled={busy}>
-                          Boot Config &amp; macOS Updates
+                          Boot Config &amp; Repair EFI
+                        </button>
+                      )}
+                      {d.has_efi_partition && (
+                        <button className="btn secondary sm" onClick={() => runBackupEsp(d)} disabled={busy}>
+                          Backup Bootloader (EFI)
+                        </button>
+                      )}
+                      {d.has_macos_partitions && (
+                        <button className="btn secondary sm" onClick={() => promptBackupMacos(d, "user_data")} disabled={busy}>
+                          Backup macOS Data
                         </button>
                       )}
                     </div>
                   </div>
                 ))}
+              </div>
+
+              {lastMacBackup && (
+                <div className="alert-bar ok">
+                  <div>
+                    <strong>macOS Backup Saved ({lastMacBackup.mode})</strong>
+                    <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 3 }}>
+                      {lastMacBackup.files_copied} files ({fmtBytes(lastMacBackup.total_bytes)}) → <code>{lastMacBackup.backup_path}</code>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="card">
+                <div className="card-header">
+                  <h2>Saved Bootloader Backups (Clover / OpenCore / Apple EFI)</h2>
+                  <button className="btn secondary sm" onClick={refreshEspBackups} disabled={busy}>
+                    Refresh Backups
+                  </button>
+                </div>
+                {espBackups.length === 0 ? (
+                  <p className="subtitle" style={{ marginBottom: 0 }}>
+                    No EFI backups saved yet. Click <strong>Backup Bootloader (EFI)</strong> on any drive above (or run <strong>Repair / Update OpenCore EFI</strong>, which backs up your current Clover/OpenCore bootloader automatically first).
+                  </p>
+                ) : (
+                  espBackups.map((b) => (
+                    <div key={b.id} className="item-card" style={{ marginBottom: 8 }}>
+                      <div className="row" style={{ justifyContent: "space-between" }}>
+                        <div>
+                          <strong>{b.drive_model}</strong>{" "}
+                          <span className="pill mac">{b.bootloader_kind}</span>
+                          <span className="pill">{b.file_count} files · {fmtBytes(b.total_bytes)}</span>
+                          <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 3 }}>
+                            <code>{b.backup_dir}</code>
+                          </div>
+                        </div>
+                        <button
+                          className="btn warn sm"
+                          disabled={busy}
+                          onClick={() => promptRestoreEsp(b, b.device_path)}
+                        >
+                          Restore to {b.device_path}
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
               </div>
 
               <div className="card">

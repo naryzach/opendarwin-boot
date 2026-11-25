@@ -1,6 +1,11 @@
 pub mod apfs;
+pub mod backup;
 pub mod efi_manager;
 pub use apfs::{ApfsContainerListing, ApfsDirEntry, ApfsFilePreview, ApfsVolumeSummary};
+pub use backup::{
+    backup_esp_bootloader, backup_macos_drive, list_esp_backups, restore_esp_bootloader,
+    EspBackupInfo, MacBackupSummary,
+};
 pub use efi_manager::{
     browse_drive_filesystem, browse_drive_filesystem_opt, diagnose_apfs_drive, export_drive_file,
     inspect_esp_filesystem, read_drive_file_preview, update_esp_boot_config,
@@ -291,28 +296,87 @@ $parts = @(Get-Partition -ErrorAction SilentlyContinue | Select-Object DiskNumbe
         });
         Ok(drives)
     } else if cfg!(target_os = "macos") {
-        let out = Command::new("diskutil").args(["list", "-plist"]).output();
+        let out = Command::new("diskutil").args(["list", "physical"]).output();
         let mut drives = Vec::new();
         if let Ok(o) = out {
             let text = String::from_utf8_lossy(&o.stdout);
+            let mut seen = std::collections::HashSet::new();
             for line in text.lines() {
                 let t = line.trim();
-                if t.starts_with("<string>disk") && t.ends_with("</string>") && !t.contains('s') {
-                    let dev = t.trim_start_matches("<string>").trim_end_matches("</string>");
-                    let is_sys = dev == "disk0";
+                if t.starts_with("/dev/disk") {
+                    let dev_path = t.split_whitespace().next().unwrap_or("").to_string();
+                    if dev_path.is_empty() || !seen.insert(dev_path.clone()) {
+                        continue;
+                    }
+                    let info_txt = Command::new("diskutil")
+                        .args(["info", &dev_path])
+                        .output()
+                        .map(|io| String::from_utf8_lossy(&io.stdout).to_string())
+                        .unwrap_or_default();
+                    let mut model = format!("macOS Disk ({})", dev_path);
+                    let mut bus_type = "Internal".to_string();
+                    let mut size_bytes = 0u64;
+                    let mut is_removable = false;
+                    for il in info_txt.lines() {
+                        if let Some((k, v)) = il.split_once(':') {
+                            let k = k.trim();
+                            let v = v.trim();
+                            match k {
+                                "Device / Media Name" => if !v.is_empty() { model = v.to_string(); },
+                                "Protocol" => if !v.is_empty() { bus_type = v.to_string(); },
+                                "Removable Media" => is_removable = v.eq_ignore_ascii_case("Removable") || v.eq_ignore_ascii_case("Yes"),
+                                "Disk Size" => {
+                                    if let Some(p1) = v.find('(') {
+                                        if let Some(p2) = v[p1 + 1..].find(" Bytes") {
+                                            if let Ok(sz) = v[p1 + 1..p1 + 1 + p2].trim().parse::<u64>() {
+                                                size_bytes = sz;
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    let is_usb = bus_type.eq_ignore_ascii_case("USB") || is_removable;
+                    let is_sys = dev_path == "/dev/disk0" && !is_usb;
+                    let partitions = vec![
+                        PartitionInfo {
+                            partition_number: 1,
+                            offset_bytes: 20480,
+                            size_bytes: 209_715_200,
+                            gpt_type_guid: "{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}".to_string(),
+                            filesystem_kind: "EFI System Partition (FAT32)".to_string(),
+                            drive_letter: None,
+                            volume_guid_path: Some(format!("{}s1", dev_path)),
+                            is_macos: false,
+                            is_efi: true,
+                        },
+                        PartitionInfo {
+                            partition_number: 2,
+                            offset_bytes: 209_735_680,
+                            size_bytes: size_bytes.saturating_sub(209_735_680),
+                            gpt_type_guid: "{7c3457ef-0000-11aa-aa11-00306543ecac}".to_string(),
+                            filesystem_kind: "Apple APFS Container".to_string(),
+                            drive_letter: None,
+                            volume_guid_path: Some(format!("{}s2", dev_path)),
+                            is_macos: true,
+                            is_efi: false,
+                        },
+                    ];
                     drives.push(TargetDriveInfo {
-                        device_path: format!("/dev/{}", dev),
-                        model: format!("macOS Disk ({})", dev),
-                        bus_type: if is_sys { "Internal" } else { "External/APFS" }.to_string(),
+                        device_path: dev_path,
+                        model,
+                        bus_type,
                         partition_style: "GPT".to_string(),
-                        size_bytes: 0,
-                        is_removable_usb: !is_sys,
+                        size_bytes,
+                        is_removable_usb: is_usb,
                         is_system_disk: is_sys,
-                        safe_to_flash: !is_sys,
+                        safe_to_flash: is_usb && !is_sys,
                         has_macos_partitions: true,
                         has_efi_partition: true,
-                        macos_summary: Some("macOS APFS / HFS+ disk".to_string()),
-                        partitions: Vec::new(),
+                        macos_summary: Some("macOS GPT Disk (ESP + APFS)".to_string()),
+                        partitions,
                     });
                 }
             }
@@ -486,6 +550,7 @@ pub fn install_efi_to_esp(device_path: &str, efi_source_dir: &Path) -> Result<Es
         .find(|d| d.device_path.eq_ignore_ascii_case(device_path))
         .with_context(|| format!("Target drive '{}' not found", device_path))?;
 
+    #[cfg(target_os = "windows")]
     if target.is_system_disk {
         bail!(
             "SAFETY REFUSAL: '{}' ({}) is the active host System/Boot disk and cannot be modified here.",
@@ -584,10 +649,68 @@ Write-Output $cand
         })
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let esp_slice = format!("{}s{}", target.device_path, esp.partition_number);
+        let mount_out = Command::new("diskutil")
+            .args(["mount", &esp_slice])
+            .output()
+            .context("Failed to execute diskutil mount")?;
+        if !mount_out.status.success() {
+            bail!(
+                "Failed to mount macOS ESP {} (run OpenDarwinBoot with administrator privileges): {}",
+                esp_slice,
+                String::from_utf8_lossy(&mount_out.stderr).trim()
+            );
+        }
+        let info_out = Command::new("diskutil").args(["info", &esp_slice]).output()?;
+        let info_txt = String::from_utf8_lossy(&info_out.stdout);
+        let mount_point = info_txt
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                if k.trim() == "Mount Point" && !v.trim().is_empty() {
+                    Some(PathBuf::from(v.trim()))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| PathBuf::from("/Volumes/EFI"));
+
+        let dest_efi = mount_point.join("EFI");
+        let mut backup_folder = None;
+        let copy_res: Result<usize> = (|| {
+            if dest_efi.exists() {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let bkp_name = format!("EFI.odb-backup-{}", ts);
+                std::fs::rename(&dest_efi, mount_point.join(&bkp_name))?;
+                backup_folder = Some(bkp_name);
+            }
+            let inner = efi_source_dir.join("EFI");
+            let src = if inner.exists() { &inner } else { efi_source_dir };
+            copy_dir_recursive(src, &dest_efi)
+        })();
+        let _ = Command::new("diskutil").args(["unmount", &esp_slice]).output();
+        let files_copied = copy_res?;
+        Ok(EspInstallSummary {
+            device_path: target.device_path,
+            esp_partition_number: esp.partition_number,
+            backup_folder,
+            files_copied,
+            notes: vec![
+                "Updated ESP natively inside macOS via diskutil (APFS data untouched).".to_string(),
+                "EFI partition cleanly unmounted after update.".to_string(),
+            ],
+        })
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         let _ = (esp, efi_source_dir);
-        bail!("install_efi_to_esp is currently implemented for Windows hosts; on macOS/Linux mount the ESP partition and copy EFI/ directly.");
+        bail!("install_efi_to_esp supports Windows and macOS automatically; on Linux mount the ESP partition and copy EFI/ directly.");
     }
 }
 

@@ -110,6 +110,29 @@ enum Commands {
         #[arg(short, long, default_value = "build/efi_out")]
         efi_dir: PathBuf,
     },
+    /// Create a full read-only backup of a drive's EFI System Partition (Clover, OpenCore, or Apple EFI)
+    BackupEsp {
+        #[arg(short, long)]
+        device: String,
+        #[arg(short, long, default_value = "build/backups")]
+        backup_root: PathBuf,
+    },
+    /// Restore a saved EFI bootloader backup back onto a drive's EFI System Partition
+    RestoreEsp {
+        #[arg(short, long)]
+        device: String,
+        #[arg(short, long)]
+        backup_dir: PathBuf,
+    },
+    /// Back up macOS user home data & configs (mode=user_data) or raw ESP/disk snapshot (mode=raw_esp|raw_disk)
+    BackupMacos {
+        #[arg(short, long)]
+        device: String,
+        #[arg(short, long, default_value = "user_data")]
+        mode: String,
+        #[arg(short, long, default_value = "build/backups")]
+        backup_root: PathBuf,
+    },
     /// Build a UEFI-bootable GPT + FAT32 raw disk image (.img) from synthesized EFI & optional recovery dir
     BuildImage {
         #[arg(short, long, default_value = "build/efi_out")]
@@ -337,6 +360,24 @@ fn main() -> Result<()> {
         }
         Commands::InstallEfi { device, efi_dir } => {
             let res = odb_flash::install_efi_to_esp(&device, &efi_dir)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::BackupEsp { device, backup_root } => {
+            let res = odb_flash::backup_esp_bootloader(&device, &backup_root)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::RestoreEsp { device, backup_dir } => {
+            let res = odb_flash::restore_esp_bootloader(&device, &backup_dir)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::BackupMacos {
+            device,
+            mode,
+            backup_root,
+        } => {
+            let res = odb_flash::backup_macos_drive(&device, &mode, &backup_root, |msg| {
+                eprintln!("[backup] {}", msg);
+            })?;
             println!("{}", serde_json::to_string_pretty(&res)?);
         }
         Commands::BuildImage {

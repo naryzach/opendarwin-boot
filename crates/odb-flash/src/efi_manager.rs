@@ -857,6 +857,7 @@ pub fn update_esp_boot_config(
         .into_iter()
         .find(|d| d.device_path.eq_ignore_ascii_case(device_path))
         .with_context(|| format!("Target drive '{}' not found", device_path))?;
+    #[cfg(target_os = "windows")]
     if target.is_system_disk {
         bail!("SAFETY REFUSAL: Cannot edit boot config on active host System/Boot disk.");
     }
@@ -964,9 +965,90 @@ Write-Output $cand
         })
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let esp_slice = format!("{}s{}", target.device_path, esp.partition_number);
+        let mount_out = std::process::Command::new("diskutil")
+            .args(["mount", &esp_slice])
+            .output()
+            .context("Failed to execute diskutil mount")?;
+        if !mount_out.status.success() {
+            bail!(
+                "Failed to mount macOS ESP {}: {}",
+                esp_slice,
+                String::from_utf8_lossy(&mount_out.stderr).trim()
+            );
+        }
+        let info_out = std::process::Command::new("diskutil").args(["info", &esp_slice]).output()?;
+        let info_txt = String::from_utf8_lossy(&info_out.stdout);
+        let mount_point = info_txt
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                if k.trim() == "Mount Point" && !v.trim().is_empty() {
+                    Some(PathBuf::from(v.trim()))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| PathBuf::from("/Volumes/EFI"));
+
+        let cfg_path = mount_point.join("EFI/OC/config.plist");
+        let edit_res: Result<(String, Vec<String>)> = (|| {
+            if !cfg_path.exists() {
+                bail!("No OpenCore config.plist found at {}", cfg_path.display());
+            }
+            let mut xml = std::fs::read_to_string(&cfg_path)?;
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let bkp_name = format!("config.plist.odb-backup-{}", ts);
+            std::fs::copy(&cfg_path, cfg_path.parent().unwrap().join(&bkp_name))?;
+            let mut updated = Vec::new();
+            if let Some(ref v) = patch.boot_args {
+                if let Some(next) = replace_xml_tag_after_key(&xml, "boot-args", "string", v) {
+                    xml = next;
+                    updated.push(format!("boot-args = {}", v));
+                }
+            }
+            if let Some(ref v) = patch.smbios_model {
+                if let Some(next) = replace_xml_tag_after_key(&xml, "SystemProductName", "string", v) {
+                    xml = next;
+                    updated.push(format!("SystemProductName = {}", v));
+                }
+            }
+            if let Some(ref v) = patch.secure_boot_model {
+                if let Some(next) = replace_xml_tag_after_key(&xml, "SecureBootModel", "string", v) {
+                    xml = next;
+                    updated.push(format!("SecureBootModel = {}", v));
+                }
+            }
+            if let Some(ref v) = patch.csr_active_config_b64 {
+                if let Some(next) = replace_xml_tag_after_key(&xml, "csr-active-config", "data", v) {
+                    xml = next;
+                    updated.push(format!("csr-active-config = {}", v));
+                }
+            }
+            std::fs::write(&cfg_path, &xml)?;
+            Ok((bkp_name, updated))
+        })();
+        let _ = std::process::Command::new("diskutil").args(["unmount", &esp_slice]).output();
+        let (backup_path, updated_fields) = edit_res?;
+        Ok(BootConfigEditResult {
+            device_path: target.device_path,
+            backup_path,
+            updated_fields,
+            notes: vec![
+                "Backed up previous config.plist and updated natively inside macOS via diskutil.".to_string(),
+                "APFS / HFS+ macOS partitions were NOT modified.".to_string(),
+            ],
+        })
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         let _ = (esp, patch);
-        bail!("update_esp_boot_config currently mounts ESP automatically on Windows; mount ESP manually on Linux/macOS.");
+        bail!("update_esp_boot_config supports Windows and macOS automatically; mount ESP manually on Linux.");
     }
 }

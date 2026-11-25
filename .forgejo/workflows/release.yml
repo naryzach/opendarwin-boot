@@ -86,24 +86,39 @@ jobs:
           npm ci
           npm run build
 
-      - name: Build CLI & macOS App Bundle (.dmg)
+      - name: Build CLI & Universal macOS App Bundle (Apple Silicon + Intel)
         run: |
-          cargo build --release -p odb-cli
-          cd apps/odb-studio
-          npx tauri build --bundles app
+          if rustup target add x86_64-apple-darwin aarch64-apple-darwin; then
+            cargo build --release -p odb-cli --target aarch64-apple-darwin
+            cargo build --release -p odb-cli --target x86_64-apple-darwin
+            mkdir -p target/universal/release
+            lipo -create target/aarch64-apple-darwin/release/odb-cli target/x86_64-apple-darwin/release/odb-cli -output target/universal/release/odb-cli
+            cd apps/odb-studio
+            npx tauri build --target universal-apple-darwin --bundles app
+            echo "MAC_ARCH=universal" >> "$GITHUB_ENV"
+            echo "MAC_APP_DIR=apps/odb-studio/src-tauri/target/universal-apple-darwin/release/bundle/macos" >> "$GITHUB_ENV"
+            echo "MAC_CLI_DIR=target/universal/release" >> "$GITHUB_ENV"
+          else
+            cargo build --release -p odb-cli
+            cd apps/odb-studio
+            npx tauri build --bundles app
+            echo "MAC_ARCH=arm64" >> "$GITHUB_ENV"
+            echo "MAC_APP_DIR=apps/odb-studio/src-tauri/target/release/bundle/macos" >> "$GITHUB_ENV"
+            echo "MAC_CLI_DIR=target/release" >> "$GITHUB_ENV"
+          fi
 
       - name: Package & Sign macOS DMG
         run: |
-          APP_PATH="apps/odb-studio/src-tauri/target/release/bundle/macos/OpenDarwinBoot.app"
+          APP_PATH="${MAC_APP_DIR}/OpenDarwinBoot.app"
           codesign --force --deep --sign - "$APP_PATH"
           codesign -v "$APP_PATH"
           mkdir -p out dmg_staging
           cp -R "$APP_PATH" dmg_staging/
           ln -s /Applications dmg_staging/Applications
-          hdiutil create -volname "OpenDarwinBoot" -srcfolder dmg_staging -ov -format UDZO "out/OpenDarwinBoot_${VERSION}_macos_arm64.dmg"
+          hdiutil create -volname "OpenDarwinBoot" -srcfolder dmg_staging -ov -format UDZO "out/OpenDarwinBoot_${VERSION}_macos_${MAC_ARCH}.dmg"
           rm -rf dmg_staging
-          tar -czf "out/OpenDarwinBoot_${VERSION}_macos_arm64.app.tar.gz" -C apps/odb-studio/src-tauri/target/release/bundle/macos OpenDarwinBoot.app
-          tar -czf "out/OpenDarwinBoot_${VERSION}_macos_arm64_cli.tar.gz" -C target/release odb-cli -C "$PWD" README.md
+          tar -czf "out/OpenDarwinBoot_${VERSION}_macos_${MAC_ARCH}.app.tar.gz" -C "${MAC_APP_DIR}" OpenDarwinBoot.app
+          tar -czf "out/OpenDarwinBoot_${VERSION}_macos_${MAC_ARCH}_cli.tar.gz" -C "${MAC_CLI_DIR}" odb-cli -C "$PWD" README.md
 
       - name: Publish macOS Release Assets
         env:
@@ -112,9 +127,9 @@ jobs:
         run: |
           { echo "OpenDarwinBoot $VERSION"; echo; git log -n 20 --pretty='- %s'; } > out/notes.md
           bash .forgejo/publish-release.sh "$TAG" "OpenDarwinBoot $VERSION" out/notes.md \
-            "out/OpenDarwinBoot_${VERSION}_macos_arm64.dmg" \
-            "out/OpenDarwinBoot_${VERSION}_macos_arm64.app.tar.gz" \
-            "out/OpenDarwinBoot_${VERSION}_macos_arm64_cli.tar.gz"
+            "out/OpenDarwinBoot_${VERSION}_macos_${MAC_ARCH}.dmg" \
+            "out/OpenDarwinBoot_${VERSION}_macos_${MAC_ARCH}.app.tar.gz" \
+            "out/OpenDarwinBoot_${VERSION}_macos_${MAC_ARCH}_cli.tar.gz"
 
   windows:
     name: Build & Publish (Windows x86_64 via cargo-xwin on M4 Mac)

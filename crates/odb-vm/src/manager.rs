@@ -175,12 +175,12 @@ pub fn detect_native_qemu_runtime(workspace_root: &Path) -> NativeVmRuntime {
 
     let default_accel_x86 = if cfg!(target_os = "windows") {
         "whpx".to_string()
-    } else if cfg!(target_os = "macos") {
+    } else if cfg!(target_os = "macos") && cfg!(target_arch = "x86_64") {
         "hvf".to_string()
-    } else if Path::new("/dev/kvm").exists() {
+    } else if cfg!(target_os = "linux") && cfg!(target_arch = "x86_64") && Path::new("/dev/kvm").exists() {
         "kvm".to_string()
     } else {
-        "tcg".to_string()
+        "tcg,thread=multi".to_string()
     };
 
     let default_accel_arm64 = if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
@@ -231,7 +231,18 @@ fn is_pid_alive(pid: u32) -> bool {
             .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
             .unwrap_or(false)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         Path::new(&format!("/proc/{}", pid)).exists()
     }

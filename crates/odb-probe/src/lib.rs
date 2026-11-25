@@ -84,9 +84,180 @@ pub fn probe_host() -> Result<HardwareProfile> {
 
     if cfg!(target_os = "windows") {
         probe_windows(hostname, has_avx2, has_avx512)
+    } else if cfg!(target_os = "macos") {
+        probe_macos(hostname, has_avx2, has_avx512)
     } else {
         probe_linux(hostname, has_avx2, has_avx512)
     }
+}
+
+fn run_cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
+    Command::new(program)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+fn parse_ioreg_hex_id(line: &str) -> Option<String> {
+    // Matches `"vendor-id" = <86800000>` (little-endian 4-byte hex in ioreg)
+    let start = line.find('<')? + 1;
+    let end = line[start..].find('>')? + start;
+    let hex = line[start..end].trim();
+    if hex.len() >= 4 {
+        let b0 = &hex[0..2];
+        let b1 = &hex[2..4];
+        Some(format!("0x{}{}", b1.to_lowercase(), b0.to_lowercase()))
+    } else {
+        None
+    }
+}
+
+fn probe_macos(hostname: String, has_avx2: bool, has_avx512: bool) -> Result<HardwareProfile> {
+    let cpu_brand = run_cmd_stdout("sysctl", &["-n", "machdep.cpu.brand_string"])
+        .unwrap_or_else(|| {
+            if cfg!(target_arch = "aarch64") {
+                "Apple Silicon".to_string()
+            } else {
+                "Intel x86_64 CPU".to_string()
+            }
+        });
+    let cpu_vendor = run_cmd_stdout("sysctl", &["-n", "machdep.cpu.vendor"]).unwrap_or_else(|| {
+        if cpu_brand.contains("Apple") || cfg!(target_arch = "aarch64") {
+            "Apple".to_string()
+        } else if cpu_brand.to_lowercase().contains("amd") {
+            "AuthenticAMD".to_string()
+        } else {
+            "GenuineIntel".to_string()
+        }
+    });
+    let cores = run_cmd_stdout("sysctl", &["-n", "hw.physicalcpu"])
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(4);
+    let logical = run_cmd_stdout("sysctl", &["-n", "hw.logicalcpu"])
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(cores);
+    let hw_model = run_cmd_stdout("sysctl", &["-n", "hw.model"]).unwrap_or_else(|| "Mac".to_string());
+
+    // Detect if booted via OpenCore or Clover on non-Apple PC hardware
+    let oc_ver = run_cmd_stdout(
+        "nvram",
+        &["4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:opencore-version"],
+    );
+    let is_opencore_booted = oc_ver.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
+    let manufacturer = if is_opencore_booted {
+        "OpenCore PC (Non-Apple Hardware running macOS)".to_string()
+    } else {
+        "Apple Inc.".to_string()
+    };
+    let bios_version = oc_ver
+        .and_then(|s| s.split_whitespace().last().map(String::from))
+        .unwrap_or_else(|| {
+            run_cmd_stdout("sysctl", &["-n", "kern.osversion"]).unwrap_or_else(|| "Apple EFI".to_string())
+        });
+
+    let mut gpus = Vec::new();
+    if let Some(sp_json) = run_cmd_stdout("system_profiler", &["SPDisplaysDataType", "-json"]) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&sp_json) {
+            if let Some(arr) = val.get("SPDisplaysDataType").and_then(|v| v.as_array()) {
+                for g in arr {
+                    let name = g
+                        .get("sppci_model")
+                        .or_else(|| g.get("_name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("macOS GPU")
+                        .to_string();
+                    let vid = g
+                        .get("spdisplays_vendor-id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_lowercase())
+                        .unwrap_or_else(|| {
+                            if name.contains("Apple") {
+                                "0x106b".to_string()
+                            } else {
+                                "0x0000".to_string()
+                            }
+                        });
+                    let did = g
+                        .get("spdisplays_device-id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_lowercase())
+                        .unwrap_or_else(|| "0x0000".to_string());
+                    gpus.push(GpuDevice {
+                        name,
+                        vendor_id: vid,
+                        device_id: did,
+                        subsystem_id: None,
+                        pnp_or_bdf: "IOService:/AppleACPIPlatformExpert/PCI0".to_string(),
+                        vram_bytes: None,
+                    });
+                }
+            }
+        }
+    }
+
+    // Parse IOPCIDevice vendor/device IDs from ioreg so non-Apple PCs booted in macOS get full PCI matching
+    let mut pci_devices = Vec::new();
+    if let Some(ioreg) = run_cmd_stdout("ioreg", &["-r", "-c", "IOPCIDevice", "-l"]) {
+        let mut cur_name = String::new();
+        let mut cur_vid: Option<String> = None;
+        let mut cur_did: Option<String> = None;
+        let flush = |name: &mut String, vid: &mut Option<String>, did: &mut Option<String>, out: &mut Vec<PciDevice>| {
+            if let (Some(v), Some(d)) = (vid.take(), did.take()) {
+                out.push(PciDevice {
+                    class_name: "PCI".to_string(),
+                    name: if name.is_empty() { format!("PCI {}:{}", v, d) } else { name.clone() },
+                    vendor_id: v,
+                    device_id: d,
+                    subsystem_id: None,
+                    location_or_bdf: "IOPCIDevice".to_string(),
+                });
+            }
+            name.clear();
+        };
+        for line in ioreg.lines() {
+            let t = line.trim();
+            if t.starts_with("+-o ") {
+                flush(&mut cur_name, &mut cur_vid, &mut cur_did, &mut pci_devices);
+                cur_name = t
+                    .trim_start_matches("+-o ")
+                    .split('<')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+            } else if t.contains("\"vendor-id\"") {
+                cur_vid = parse_ioreg_hex_id(t);
+            } else if t.contains("\"device-id\"") {
+                cur_did = parse_ioreg_hex_id(t);
+            }
+        }
+        flush(&mut cur_name, &mut cur_vid, &mut cur_did, &mut pci_devices);
+    }
+
+    Ok(HardwareProfile {
+        schema_version: "0.2.0".to_string(),
+        hostname,
+        os_host: "macos".to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        cpu: vec![CpuInfo {
+            name: cpu_brand,
+            vendor: cpu_vendor,
+            cores,
+            logical_processors: logical,
+            has_avx2,
+            has_avx512,
+        }],
+        board: BoardInfo {
+            manufacturer,
+            product: hw_model,
+            bios_version,
+        },
+        gpus,
+        pci_devices,
+        acpi_tables_detected: Vec::new(),
+    })
 }
 
 fn probe_windows(hostname: String, has_avx2: bool, has_avx512: bool) -> Result<HardwareProfile> {

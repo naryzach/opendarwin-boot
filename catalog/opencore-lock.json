@@ -2,6 +2,24 @@
   "opencore_version": "1.0.8",
   "opencore_release_url": "https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip",
   "hfsplus_efi_url": "https://github.com/acidanthera/OcBinaryData/raw/master/Drivers/HfsPlus.efi",
+  "ssdts": [
+    {
+      "name": "SSDT-EC-USBX-DESKTOP.aml",
+      "url": "https://github.com/dortania/Getting-Started-With-ACPI/raw/master/extra-files/compiled/SSDT-EC-USBX-DESKTOP.aml"
+    },
+    {
+      "name": "SSDT-PLUG-DRTNIA.aml",
+      "url": "https://github.com/dortania/Getting-Started-With-ACPI/raw/master/extra-files/compiled/SSDT-PLUG-DRTNIA.aml"
+    },
+    {
+      "name": "SSDT-AWAC.aml",
+      "url": "https://github.com/dortania/Getting-Started-With-ACPI/raw/master/extra-files/compiled/SSDT-AWAC.aml"
+    },
+    {
+      "name": "SSDT-PMC.aml",
+      "url": "https://github.com/dortania/Getting-Started-With-ACPI/raw/master/extra-files/compiled/SSDT-PMC.aml"
+    }
+  ],
   "kexts": [
     {
       "name": "Lilu.kext",
@@ -13,7 +31,8 @@
       "name": "VirtualSMC.kext",
       "repo": "acidanthera/VirtualSMC",
       "version": "1.3.4",
-      "url": "https://github.com/acidanthera/VirtualSMC/releases/download/1.3.4/VirtualSMC-1.3.4-RELEASE.zip"
+      "url": "https://github.com/acidanthera/VirtualSMC/releases/download/1.3.4/VirtualSMC-1.3.4-RELEASE.zip",
+      "provides": ["VirtualSMC.kext", "SMCProcessor.kext", "SMCSuperIO.kext"]
     },
     {
       "name": "WhateverGreen.kext",
@@ -26,6 +45,73 @@
       "repo": "acidanthera/AppleALC",
       "version": "1.9.3",
       "url": "https://github.com/acidanthera/AppleALC/releases/download/1.9.3/AppleALC-1.9.3-RELEASE.zip"
+    },
+    {
+      "name": "IntelMausi.kext",
+      "repo": "acidanthera/IntelMausi",
+      "version": "1.0.8",
+      "url": "https://github.com/acidanthera/IntelMausi/releases/download/1.0.8/IntelMausi-1.0.8-RELEASE.zip"
+    },
+    {
+      "name": "AppleIGC.kext",
+      "repo": "SongXiaoXi/AppleIGC",
+      "version": "1.9",
+      "url": "https://github.com/SongXiaoXi/AppleIGC/releases/download/v1.9/AppleIGC.kext.zip"
+    },
+    {
+      "name": "RealtekRTL8111.kext",
+      "repo": "Mieze/RTL8111_driver_for_OS_X",
+      "version": "2.4.2",
+      "url": "https://github.com/Mieze/RTL8111_driver_for_OS_X/releases/download/2.4.2/RealtekRTL8111-V2.4.2.zip"
+    },
+    {
+      "name": "LucyRTL8125Ethernet.kext",
+      "repo": "Mieze/LucyRTL8125Ethernet",
+      "version": "1.1.0",
+      "url": "https://github.com/Mieze/LucyRTL8125Ethernet/releases/download/1.1.0/LucyRTL8125Ethernet-V1.1.0.zip"
+    },
+    {
+      "name": "NVMeFix.kext",
+      "repo": "acidanthera/NVMeFix",
+      "version": "1.1.2",
+      "url": "https://github.com/acidanthera/NVMeFix/releases/download/1.1.2/NVMeFix-1.1.2-RELEASE.zip"
+    },
+    {
+      "name": "RestrictEvents.kext",
+      "repo": "acidanthera/RestrictEvents",
+      "version": "1.1.5",
+      "url": "https://github.com/acidanthera/RestrictEvents/releases/download/1.1.5/RestrictEvents-1.1.5-RELEASE.zip"
+    },
+    {
+      "name": "itlwm.kext",
+      "repo": "OpenIntelWireless/itlwm",
+      "version": "2.3.0",
+      "url": "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/itlwm_v2.3.0_stable.kext.zip"
+    },
+    {
+      "name": "IntelBluetoothFirmware.kext",
+      "repo": "OpenIntelWireless/IntelBluetoothFirmware",
+      "version": "2.4.0",
+      "url": "https://github.com/OpenIntelWireless/IntelBluetoothFirmware/releases/download/v2.4.0/IntelBluetooth-v2.4.0.zip",
+      "provides": ["IntelBluetoothFirmware.kext", "IntelBTPatcher.kext", "IntelBluetoothInjector.kext"]
+    },
+    {
+      "name": "BlueToolFixup.kext",
+      "repo": "acidanthera/BrcmPatchRAM",
+      "version": "2.6.9",
+      "url": "https://github.com/acidanthera/BrcmPatchRAM/releases/download/2.6.9/BrcmPatchRAM-2.6.9-RELEASE.zip"
+    },
+    {
+      "name": "USBInjectAll.kext",
+      "repo": "Sniki/OS-X-USB-Inject-All",
+      "version": "0.7.6",
+      "url": "https://github.com/Sniki/OS-X-USB-Inject-All/releases/download/v0.7.6/USBInjectAll-0.7.6-RELEASE.zip"
+    },
+    {
+      "name": "USBToolBox.kext",
+      "repo": "USBToolBox/kext",
+      "version": "1.1.1",
+      "url": "https://github.com/USBToolBox/kext/releases/download/1.1.1/USBToolBox-1.1.1-RELEASE.zip"
     }
   ]
 }
