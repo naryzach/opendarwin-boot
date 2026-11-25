@@ -361,6 +361,11 @@ fn generate_smbios_fields(product: &str) -> (&'static str, &'static str, &'stati
             "F5K012304J9K3F71M",
             "A47B9C10-5E21-4D88-9012-7F3E218210DE",
         ),
+        "Macmini8,1" => (
+            "C07YW0ZDJYVX",
+            "C07924101J9KXPG1M",
+            "8A1F4D20-7C11-4E9B-8120-5F3B2E9A8101",
+        ),
         "iMac19,1" => (
             "C02YW0ZDJV3Q",
             "C02924101CDLNV91M",

@@ -177,6 +177,33 @@ fn intel_cpu_has_igpu(cpu_name: &str) -> bool {
     false
 }
 
+fn windows_location_to_opencore_pci_path(pnp_or_bdf: &str) -> Option<String> {
+    // Converts e.g. "PCIROOT(0)#PCI(0100)#PCI(0000)" -> "PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)"
+    let loc_part = pnp_or_bdf
+        .split('|')
+        .map(|s| s.trim())
+        .find(|s| s.to_uppercase().starts_with("PCIROOT("))?;
+    let mut segs = Vec::new();
+    for tok in loc_part.split('#') {
+        let up = tok.trim().to_uppercase();
+        if let Some(inner) = up.strip_prefix("PCIROOT(").and_then(|s| s.strip_suffix(')')) {
+            let n = u32::from_str_radix(inner, 16).unwrap_or(0);
+            segs.push(format!("PciRoot(0x{:x})", n));
+        } else if let Some(inner) = up.strip_prefix("PCI(").and_then(|s| s.strip_suffix(')')) {
+            if inner.len() == 4 {
+                let dev = u32::from_str_radix(&inner[0..2], 16).unwrap_or(0);
+                let func = u32::from_str_radix(&inner[2..4], 16).unwrap_or(0);
+                segs.push(format!("Pci(0x{:x},0x{:x})", dev, func));
+            }
+        }
+    }
+    if segs.len() >= 2 {
+        Some(segs.join("/"))
+    } else {
+        None
+    }
+}
+
 pub fn solve_build_plan(
     profile: &HardwareProfile,
     catalog_path: Option<&Path>,
@@ -205,7 +232,7 @@ pub fn solve_build_plan(
     .collect();
     let mut warnings = Vec::new();
     let mut gpu_bindings = Vec::new();
-    let mut device_properties = Vec::new();
+    let mut device_properties: Vec<DevicePropertyBlock> = Vec::new();
     let mut hardware_compat = Vec::new();
     let mut bios_checklist = Vec::new();
     let mut extra_boot_args: Vec<String> = Vec::new();
@@ -502,8 +529,44 @@ pub fn solve_build_plan(
         kexts.insert("WhateverGreen.kext".to_string());
         if has_unsupported_nvidia {
             extra_boot_args.push("-wegnoegpu".to_string());
+            // Unconditionally hide unsupported NVIDIA PCIe dGPUs (e.g. RTX 5070 Ti Blackwell whose PCI ID
+            // post-dates WhateverGreen 1.6.9) at the IOKit PCI matching layer via DeviceProperties spoof!
+            for gpu in &profile.gpus {
+                if gpu.vendor_id.eq_ignore_ascii_case("0x10de") {
+                    let pci_path = windows_location_to_opencore_pci_path(&gpu.pnp_or_bdf)
+                        .unwrap_or_else(|| "PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)".to_string());
+                    if !device_properties.iter().any(|b| b.pci_path == pci_path) {
+                        device_properties.push(DevicePropertyBlock {
+                            pci_path,
+                            comment: format!("Disable unsupported {} in macOS (IOKit PCI spoof)", gpu.name),
+                            properties: vec![
+                                DevicePropertyEntry {
+                                    key: "IOName".to_string(),
+                                    value_type: "string".to_string(),
+                                    value: "#display".to_string(),
+                                },
+                                DevicePropertyEntry {
+                                    key: "class-code".to_string(),
+                                    value_type: "data".to_string(),
+                                    value: "/////w==".to_string(), // FFFFFFFF
+                                },
+                                DevicePropertyEntry {
+                                    key: "disable-gpu".to_string(),
+                                    value_type: "data".to_string(),
+                                    value: "AQAAAA==".to_string(), // 01000000
+                                },
+                                DevicePropertyEntry {
+                                    key: "name".to_string(),
+                                    value_type: "string".to_string(),
+                                    value: "#display".to_string(),
+                                },
+                            ],
+                        });
+                    }
+                }
+            }
             warnings.push(
-                "Unsupported NVIDIA RTX GPU detected alongside an Intel CPU with UHD iGPU: added '-wegnoegpu' so macOS boots cleanly on Intel UHD Graphics. Enable 'Internal Graphics = Enabled' in BIOS and connect a display cable to the motherboard HDMI/DP port for macOS."
+                "Unsupported NVIDIA RTX GPU detected alongside an Intel CPU with UHD iGPU: disabled dGPU via both IOKit DeviceProperties spoof (class-code=FFFFFFFF, disable-gpu) and '-wegnoegpu' so macOS boots cleanly on Intel UHD Graphics."
                     .to_string(),
             );
         }
@@ -517,13 +580,19 @@ pub fn solve_build_plan(
             extra_boot_args.push("agdpmod=vit9696".to_string());
 
             // 07009B3E (base64: BwCbPg==) = Coffee Lake / Comet Lake desktop display-out framebuffer
-            // Stock 07009B3E marks all 3 connectors as DisplayPort (00040000); patch HDMI connectors (00080000 = AAgAAA==).
+            // Stock 07009B3E uses BusIDs 05/04/06 with DisplayPort (00040000). On Gigabyte Z390 and
+            // many desktop boards, rear HDMI is wired to DDI-B/C/D (BusID 01/02/04) and needs HDMI (00080000).
             let is_hdmi_only_board = board_mfg_upper.contains("GIGABYTE") && board_upper.contains("Z390");
             let mut igpu_props = vec![
                 DevicePropertyEntry {
                     key: "AAPL,ig-platform-id".to_string(),
                     value_type: "data".to_string(),
-                    value: "BwCbPg==".to_string(),
+                    value: "BwCbPg==".to_string(), // 07009B3E
+                },
+                DevicePropertyEntry {
+                    key: "device-id".to_string(),
+                    value_type: "data".to_string(),
+                    value: "mz4AAA==".to_string(), // 9B3E0000 (UHD 630 Coffee Lake native match)
                 },
                 DevicePropertyEntry {
                     key: "framebuffer-patch-enable".to_string(),
@@ -552,39 +621,45 @@ pub fn solve_build_plan(
                 },
             ];
             if is_hdmi_only_board {
-                // Gigabyte Z390 AORUS PRO / ELITE / MASTER has rear HDMI only: patch con0, con1, and con2 to HDMI (00080000)
-                igpu_props.push(DevicePropertyEntry {
-                    key: "framebuffer-con0-enable".to_string(),
-                    value_type: "data".to_string(),
-                    value: "AQAAAA==".to_string(),
-                });
-                igpu_props.push(DevicePropertyEntry {
-                    key: "framebuffer-con0-type".to_string(),
-                    value_type: "data".to_string(),
-                    value: "AAgAAA==".to_string(),
-                });
+                // Gigabyte Z390 AORUS PRO / ELITE / MASTER: cover DDI-B (01), DDI-C (02), and DDI-D (04)
+                // all with pipe 0x12 (EgAAAA==) and HDMI connector type (00080000 = AAgAAA==).
+                for (con, busid_b64) in [("con0", "AQAAAA=="), ("con1", "AgAAAA=="), ("con2", "BAAAAA==")] {
+                    igpu_props.push(DevicePropertyEntry {
+                        key: format!("framebuffer-{}-enable", con),
+                        value_type: "data".to_string(),
+                        value: "AQAAAA==".to_string(),
+                    });
+                    igpu_props.push(DevicePropertyEntry {
+                        key: format!("framebuffer-{}-busid", con),
+                        value_type: "data".to_string(),
+                        value: busid_b64.to_string(),
+                    });
+                    igpu_props.push(DevicePropertyEntry {
+                        key: format!("framebuffer-{}-pipe", con),
+                        value_type: "data".to_string(),
+                        value: "EgAAAA==".to_string(),
+                    });
+                    igpu_props.push(DevicePropertyEntry {
+                        key: format!("framebuffer-{}-type", con),
+                        value_type: "data".to_string(),
+                        value: "AAgAAA==".to_string(),
+                    });
+                }
+            } else {
+                // Generic desktop Coffee Lake / Comet Lake: keep con0 as DP, patch con1 & con2 to HDMI
+                for con in ["con1", "con2"] {
+                    igpu_props.push(DevicePropertyEntry {
+                        key: format!("framebuffer-{}-enable", con),
+                        value_type: "data".to_string(),
+                        value: "AQAAAA==".to_string(),
+                    });
+                    igpu_props.push(DevicePropertyEntry {
+                        key: format!("framebuffer-{}-type", con),
+                        value_type: "data".to_string(),
+                        value: "AAgAAA==".to_string(),
+                    });
+                }
             }
-            // Patch con1 and con2 to HDMI (00080000) for all desktop Coffee Lake / Comet Lake boards
-            igpu_props.push(DevicePropertyEntry {
-                key: "framebuffer-con1-enable".to_string(),
-                value_type: "data".to_string(),
-                value: "AQAAAA==".to_string(),
-            });
-            igpu_props.push(DevicePropertyEntry {
-                key: "framebuffer-con1-type".to_string(),
-                value_type: "data".to_string(),
-                value: "AAgAAA==".to_string(),
-            });
-            igpu_props.push(DevicePropertyEntry {
-                key: "framebuffer-con2-enable".to_string(),
-                value_type: "data".to_string(),
-                value: "AQAAAA==".to_string(),
-            });
-            igpu_props.push(DevicePropertyEntry {
-                key: "framebuffer-con2-type".to_string(),
-                value_type: "data".to_string(),
-                value: "AAgAAA==".to_string(),
-            });
 
             device_properties.push(DevicePropertyBlock {
                 pci_path: "PciRoot(0x0)/Pci(0x2,0x0)".to_string(),
@@ -817,9 +892,11 @@ pub fn solve_build_plan(
     } else if use_intel_igpu_display {
         match intel_gen {
             Some(10) => "iMac20,1".to_string(),
-            Some(8) | Some(9) => "iMac19,1".to_string(),
+            // Macmini8,1 is Apple's native Coffee Lake UHD-630-primary HDMI desktop (zero iMac eDP/AGDP black screen,
+            // AND supported from macOS 10.14.1 Mojave all the way through macOS 15 Sequoia!)
+            Some(8) | Some(9) => "Macmini8,1".to_string(),
             Some(7) => "iMac18,1".to_string(),
-            _ => "iMac19,1".to_string(),
+            _ => "Macmini8,1".to_string(),
         }
     } else {
         "iMacPro1,1".to_string()

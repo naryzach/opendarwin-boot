@@ -266,7 +266,22 @@ $ProgressPreference = 'SilentlyContinue'
 $cpu = @(Get-CimInstance Win32_Processor | Select-Object Name,Manufacturer,NumberOfCores,NumberOfLogicalProcessors)
 $board = Get-CimInstance Win32_BaseBoard | Select-Object Manufacturer,Product
 $bios = Get-CimInstance Win32_BIOS | Select-Object SMBIOSBIOSVersion
-$gpus = @(Get-CimInstance Win32_VideoController | Select-Object Name,PNPDeviceID,AdapterRAM)
+$gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object {
+  $pnp = $_.PNPDeviceID
+  $loc = $null
+  if ($pnp) {
+    try {
+      $lp = (Get-PnpDeviceProperty -InstanceId $pnp -KeyName DEVPKEY_Device_LocationPaths -ErrorAction SilentlyContinue).Data
+      $loc = ($lp | Where-Object { $_ -like 'PCIROOT(*' } | Select-Object -First 1)
+    } catch {}
+  }
+  [PSCustomObject]@{
+    Name = $_.Name
+    PNPDeviceID = $pnp
+    AdapterRAM = $_.AdapterRAM
+    PciLocationPath = $loc
+  }
+})
 $pci = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*' } | Select-Object Class,FriendlyName,InstanceId)
 @{
     cpu = $cpu
@@ -313,12 +328,13 @@ $pci = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*'
     if let Some(arr) = raw.get("gpus").and_then(|v| v.as_array()) {
         for g in arr {
             let pnp = g.get("PNPDeviceID").and_then(|v| v.as_str()).unwrap_or("");
+            let loc = g.get("PciLocationPath").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
             gpus.push(GpuDevice {
                 name: g.get("Name").and_then(|v| v.as_str()).unwrap_or("Unknown GPU").to_string(),
                 vendor_id: parse_pci_token(pnp, "VEN_", 4).unwrap_or_else(|| "0x0000".to_string()),
                 device_id: parse_pci_token(pnp, "DEV_", 4).unwrap_or_else(|| "0x0000".to_string()),
                 subsystem_id: parse_pci_token(pnp, "SUBSYS_", 8),
-                pnp_or_bdf: pnp.to_string(),
+                pnp_or_bdf: loc.map(|l| format!("{} | {}", pnp, l)).unwrap_or_else(|| pnp.to_string()),
                 vram_bytes: g.get("AdapterRAM").and_then(|v| v.as_u64()),
             });
         }
