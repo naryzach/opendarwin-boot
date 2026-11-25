@@ -115,6 +115,7 @@ interface DriveBrowseResult {
   path: string;
   entries: ApfsDirEntry[];
   apfs_container?: ApfsContainerListing | null;
+  selected_volume_index?: number | null;
   note: string;
 }
 
@@ -653,10 +654,14 @@ export default function App() {
         path: dirPath,
       });
       setBrowsePartNum(partNum);
-      if (volIdx !== null) {
+      if (br.selected_volume_index !== undefined && br.selected_volume_index !== null) {
+        setBrowseVolIdx(br.selected_volume_index);
+      } else if (volIdx !== null) {
         setBrowseVolIdx(volIdx);
       } else if (br.apfs_container?.volumes?.length) {
-        const matched = br.apfs_container.volumes.find((v) => br.filesystem_kind.includes(v.name));
+        const matched = br.apfs_container.volumes.find(
+          (v) => br.filesystem_kind === `APFS (${v.name} — ${v.role})`,
+        );
         setBrowseVolIdx(matched ? matched.index : 0);
       } else {
         setBrowseVolIdx(0);

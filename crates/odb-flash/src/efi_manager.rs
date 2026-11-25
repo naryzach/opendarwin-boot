@@ -164,6 +164,8 @@ pub struct DriveBrowseResult {
     pub path: String,
     pub entries: Vec<ApfsDirEntry>,
     pub apfs_container: Option<ApfsContainerListing>,
+    #[serde(default)]
+    pub selected_volume_index: Option<usize>,
     pub note: String,
 }
 
@@ -379,13 +381,97 @@ fn pick_best_apfs_volume<'a>(
             return Some(v);
         }
     }
+    // Prefer Data volume first (where /Users/<home>, /Applications, and user files live on macOS 10.15+),
+    // then Standard, then System, then first available.
     listing
         .volumes
         .iter()
-        .find(|v| v.role == "System" && !v.encrypted)
-        .or_else(|| listing.volumes.iter().find(|v| v.role == "Data" && !v.encrypted))
+        .find(|v| v.role == "Data" && !v.encrypted)
         .or_else(|| listing.volumes.iter().find(|v| v.role == "Standard" && !v.encrypted))
+        .or_else(|| listing.volumes.iter().find(|v| v.role == "System" && !v.encrypted))
+        .or_else(|| listing.volumes.iter().find(|v| v.role == "Data"))
+        .or_else(|| listing.volumes.iter().find(|v| v.role == "System"))
         .or_else(|| listing.volumes.first())
+}
+
+fn is_macos_data_firmlink_path(path: &str) -> bool {
+    let p = path.trim_start_matches('/').to_ascii_lowercase();
+    ["users", "applications", "library", "opt", "volumes", "cores", "private"]
+        .iter()
+        .any(|prefix| p == *prefix || p.starts_with(&format!("{}/", prefix)))
+}
+
+fn browse_apfs_container<R: Read + Seek>(
+    apfs: &mut ApfsReader<R>,
+    device_path: String,
+    partition_number: u32,
+    volume_index: Option<usize>,
+    norm_path: &str,
+    live_label: &str,
+) -> Result<DriveBrowseResult> {
+    let listing = apfs.list_volumes()?;
+    let mut vol = pick_best_apfs_volume(&listing, volume_index)
+        .cloned()
+        .context("No APFS volumes found in container")?;
+    let mut entries = apfs.list_dir_by_path(&vol, norm_path).unwrap_or_default();
+    let mut firmlink_redirect: Option<String> = None;
+
+    // On macOS 10.15+, /Users, /Applications, /Library, etc. on the System volume are firmlink
+    // mountpoints (either empty or containing only stub entries like "Shared"/".localized") whose
+    // real user contents live on the sibling Data volume.
+    let is_stub_users = norm_path.eq_ignore_ascii_case("/Users")
+        && entries.len() <= 2
+        && entries.iter().all(|e| e.name == "Shared" || e.name.starts_with('.'));
+    if (entries.is_empty() || is_stub_users)
+        && vol.role == "System"
+        && is_macos_data_firmlink_path(norm_path)
+    {
+        if let Some(data_vol) = listing
+            .volumes
+            .iter()
+            .find(|v| v.role == "Data" && !v.encrypted)
+            .or_else(|| listing.volumes.iter().find(|v| v.role == "Data"))
+            .cloned()
+        {
+            if let Ok(data_entries) = apfs.list_dir_by_path(&data_vol, norm_path) {
+                if !data_entries.is_empty() {
+                    firmlink_redirect = Some(format!(
+                        "Followed macOS firmlink '{}' from System volume '{}' -> Data volume '{}'",
+                        norm_path, vol.name, data_vol.name
+                    ));
+                    vol = data_vol;
+                    entries = data_entries;
+                }
+            }
+        }
+    }
+
+    let note = if let Some(fl) = firmlink_redirect {
+        format!("{} ({} item(s)).", fl, entries.len())
+    } else if entries.is_empty() && vol.encrypted {
+        format!(
+            "Volume '{}' appears FileVault-encrypted (fs_flags=0x{:x}, root_oid={}). Try selecting an unencrypted volume pill.",
+            vol.name, vol.fs_flags, vol.root_tree_oid
+        )
+    } else if entries.is_empty() {
+        format!(
+            "0 entries at '{}' on '{}' (role={}, fs_flags=0x{:x}, root_oid={}, omap={}).",
+            norm_path, vol.name, vol.role, vol.fs_flags, vol.root_tree_oid, vol.omap_oid
+        )
+    } else {
+        format!("{} of '{}' ({} item(s)).", live_label, vol.name, entries.len())
+    };
+
+    Ok(DriveBrowseResult {
+        device_path,
+        partition_number,
+        filesystem_kind: format!("APFS ({} — {})", vol.name, vol.role),
+        path: norm_path.to_string(),
+        entries,
+        selected_volume_index: Some(vol.index),
+        apfs_container: Some(listing),
+        note,
+    })
 }
 
 /// Browse directories on either a physical drive's APFS / EFI partition OR a raw disk `.img` file!
@@ -415,33 +501,14 @@ pub fn browse_drive_filesystem_opt(
         let aligned = SectorAlignedReader::new(f, file_len);
         if fs_kind.contains("APFS") {
             let mut apfs = ApfsReader::open(aligned, part_off)?;
-            let listing = apfs.list_volumes()?;
-            let vol = pick_best_apfs_volume(&listing, volume_index)
-                .cloned()
-                .context("No APFS volumes found in container")?;
-            let entries = apfs.list_dir_by_path(&vol, norm_path).unwrap_or_default();
-            let note = if entries.is_empty() && vol.encrypted {
-                format!(
-                    "Volume '{}' appears FileVault-encrypted (fs_flags=0x{:x}, root_oid={}).",
-                    vol.name, vol.fs_flags, vol.root_tree_oid
-                )
-            } else if entries.is_empty() {
-                format!(
-                    "0 entries at '{}' on '{}' (role={}, fs_flags=0x{:x}, root_oid={}, omap={}).",
-                    norm_path, vol.name, vol.role, vol.fs_flags, vol.root_tree_oid, vol.omap_oid
-                )
-            } else {
-                format!("Read-only APFS browse of '{}' ({} item(s)).", vol.name, entries.len())
-            };
-            return Ok(DriveBrowseResult {
-                device_path: device_path.to_string(),
+            return browse_apfs_container(
+                &mut apfs,
+                device_path.to_string(),
                 partition_number,
-                filesystem_kind: format!("APFS ({} — {})", vol.name, vol.role),
-                path: norm_path.to_string(),
-                entries,
-                apfs_container: Some(listing),
-                note,
-            });
+                volume_index,
+                norm_path,
+                "Read-only APFS browse",
+            );
         } else {
             let entries = browse_fat32_slice(aligned, part_off, part_len, norm_path)?;
             return Ok(DriveBrowseResult {
@@ -451,6 +518,7 @@ pub fn browse_drive_filesystem_opt(
                 path: norm_path.to_string(),
                 entries,
                 apfs_container: None,
+                selected_volume_index: None,
                 note: "Read-only FAT32 browse on image.".to_string(),
             });
         }
@@ -480,33 +548,14 @@ pub fn browse_drive_filesystem_opt(
 
     if part.is_macos {
         let mut apfs = ApfsReader::open(aligned, part.offset_bytes)?;
-        let listing = apfs.list_volumes()?;
-        let vol = pick_best_apfs_volume(&listing, volume_index)
-            .cloned()
-            .context("No APFS volumes found in container")?;
-        let entries = apfs.list_dir_by_path(&vol, norm_path).unwrap_or_default();
-        let note = if entries.is_empty() && vol.encrypted {
-            format!(
-                "Volume '{}' appears FileVault-encrypted (fs_flags=0x{:x}, root_oid={}). Try selecting an unencrypted volume pill.",
-                vol.name, vol.fs_flags, vol.root_tree_oid
-            )
-        } else if entries.is_empty() {
-            format!(
-                "0 entries at '{}' on '{}' (role={}, fs_flags=0x{:x}, root_oid={}, omap={}).",
-                norm_path, vol.name, vol.role, vol.fs_flags, vol.root_tree_oid, vol.omap_oid
-            )
-        } else {
-            format!("Live sector-aligned APFS browse of '{}' ({} item(s)).", vol.name, entries.len())
-        };
-        Ok(DriveBrowseResult {
-            device_path: drive.device_path,
+        browse_apfs_container(
+            &mut apfs,
+            drive.device_path,
             partition_number,
-            filesystem_kind: format!("APFS ({} — {})", vol.name, vol.role),
-            path: norm_path.to_string(),
-            entries,
-            apfs_container: Some(listing),
-            note,
-        })
+            volume_index,
+            norm_path,
+            "Live sector-aligned APFS browse",
+        )
     } else if part.is_efi {
         let entries = browse_fat32_slice(aligned, part.offset_bytes, part.size_bytes, norm_path)?;
         Ok(DriveBrowseResult {
@@ -516,6 +565,7 @@ pub fn browse_drive_filesystem_opt(
             path: norm_path.to_string(),
             entries,
             apfs_container: None,
+            selected_volume_index: None,
             note: "Live sector-aligned FAT32 EFI browse.".to_string(),
         })
     } else {
@@ -599,6 +649,70 @@ pub fn export_drive_file(
     }
     std::fs::write(dest_path, &bytes)?;
     Ok(bytes.len() as u64)
+}
+
+/// Comprehensive read-only diagnostic of all APFS volumes, `/`, `/Users`, and home directories
+/// on a physical macOS drive or raw disk `.img`.
+pub fn diagnose_apfs_drive(device_path: &str, partition_number: u32) -> Result<serde_json::Value> {
+    let (aligned, part_off, _part_len, is_apfs) = open_partition_reader(device_path, partition_number)?;
+    if !is_apfs {
+        bail!("Partition {} on {} is not an APFS container", partition_number, device_path);
+    }
+    let mut apfs = ApfsReader::open(aligned, part_off)?;
+    let listing = apfs.list_volumes()?;
+    let mut vol_reports = Vec::new();
+
+    for vol in &listing.volumes {
+        let diag = apfs.diagnose_volume_root(vol);
+        let root_entries: Vec<String> = apfs
+            .list_dir_by_path(vol, "/")
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| format!("{}{}", e.name, if e.kind == "dir" { "/" } else { "" }))
+            .collect();
+        let users_entries: Vec<String> = apfs
+            .list_dir_by_path(vol, "/Users")
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        let mut homes = serde_json::Map::new();
+        for u in &users_entries {
+            if u == "Shared" || u.starts_with('.') {
+                continue;
+            }
+            let hp = format!("/Users/{}", u);
+            let items: Vec<String> = apfs
+                .list_dir_by_path(vol, &hp)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|e| format!("{}{}", e.name, if e.kind == "dir" { "/" } else { "" }))
+                .collect();
+            homes.insert(hp, serde_json::json!(items));
+        }
+        vol_reports.push(serde_json::json!({
+            "index": vol.index,
+            "name": vol.name,
+            "role": vol.role,
+            "alloc_bytes": vol.alloc_bytes,
+            "encrypted": vol.encrypted,
+            "fs_flags": format!("0x{:x}", vol.fs_flags),
+            "detected_macos": vol.detected_macos_version,
+            "root_btree_diag": diag,
+            "root_entries": root_entries,
+            "users_entries": users_entries,
+            "home_directories": homes,
+        }));
+    }
+
+    Ok(serde_json::json!({
+        "device_path": device_path,
+        "partition_number": partition_number,
+        "container_uuid": listing.container_uuid,
+        "latest_xid": listing.latest_xid,
+        "total_bytes": listing.total_bytes,
+        "volumes": vol_reports,
+    }))
 }
 
 fn open_partition_reader(

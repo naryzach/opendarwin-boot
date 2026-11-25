@@ -264,9 +264,12 @@ impl<R: Read + Seek> ApfsReader<R> {
 
                 if is_leaf {
                     if k_oid == target_oid && k_xid <= max_xid && vp + 16 <= blk.len() {
+                        let ov_flags = r_u32(&blk, vp);
                         let paddr = r_u64(&blk, vp + 8);
-                        if best_match.map(|(bx, _)| k_xid >= bx).unwrap_or(true) {
-                            best_match = Some((k_xid, paddr));
+                        if (ov_flags & 0x1) == 0 && paddr != 0 {
+                            if best_match.map(|(bx, _)| k_xid >= bx).unwrap_or(true) {
+                                best_match = Some((k_xid, paddr));
+                            }
                         }
                     }
                 } else if (k_oid < target_oid || (k_oid == target_oid && k_xid <= max_xid))
@@ -414,13 +417,19 @@ impl<R: Read + Seek> ApfsReader<R> {
         let child_base = match child_base_in {
             Some(cb) => cb,
             None => {
-                // BTREE_HASHED (0x0000_0040) in btree_info_t.bt_fixed.bt_flags at val_end
+                // Apple APFS spec:
+                //   bt_flags: 0x0040 = BTREE_KV_NONALIGNED (set on ALL normal FS trees!)
+                //             0x0080 = BTREE_HASHED, 0x0100 = BTREE_NOHEADER (Sealed System Volumes)
+                //   btn_flags: 0x0008 = BTNODE_HASHED, 0x0010 = BTNODE_NOHEADER
+                // Only hashed/noheader trees use root-relative child OIDs; standard FS trees use
+                // direct virtual OIDs and MUST NOT add root_tree_oid!
                 let bt_flags = if is_root && val_end + 4 <= blk.len() {
                     r_u32(&blk, val_end)
                 } else {
                     0
                 };
-                if (bt_flags & 0x40) != 0 { node_oid } else { 0 }
+                let is_hashed_tree = (bt_flags & 0x0000_0180) != 0 || (flags & 0x0018) != 0;
+                if is_hashed_tree { node_oid } else { 0 }
             }
         };
         let is_leaf = (flags & BTNODE_LEAF) != 0;
@@ -595,6 +604,59 @@ impl<R: Read + Seek> ApfsReader<R> {
         Ok(())
     }
 
+    pub fn diagnose_volume_root(&mut self, vol: &ApfsVolumeSummary) -> String {
+        let omap_tree = match self.volume_omap_tree_paddr(vol) {
+            Ok(p) => p,
+            Err(e) => return format!("volume_omap_tree_paddr error: {}", e),
+        };
+        let is_virt = (vol.root_tree_type & 0x4000_0000) == 0;
+        let paddr = if is_virt {
+            match self.omap_lookup(omap_tree, vol.root_tree_oid, self.latest_xid) {
+                Ok(Some(p)) => p,
+                Ok(None) => return format!("omap_lookup(omap_tree={}, root_oid={}, xid={}) => None", omap_tree, vol.root_tree_oid, self.latest_xid),
+                Err(e) => return format!("omap_lookup error: {}", e),
+            }
+        } else {
+            vol.root_tree_oid
+        };
+        match self.read_block(paddr) {
+            Ok(blk) => {
+                let o_type = r_u32(&blk, 24);
+                let flags = r_u16(&blk, 32);
+                let level = r_u16(&blk, 34);
+                let nkeys = r_u32(&blk, 36);
+                let val_end = (self.block_size as usize).saturating_sub(40);
+                let bt_flags = if val_end + 4 <= blk.len() { r_u32(&blk, val_end) } else { 0 };
+                let toc_off = 56 + r_u16(&blk, 40) as usize;
+                let toc_len = r_u16(&blk, 42) as usize;
+                let key_base = toc_off + toc_len;
+                let fixed = (flags & BTNODE_FIXED_KV_SIZE) != 0;
+                let mut sample_keys = Vec::new();
+                for i in 0..(nkeys as usize).min(3) {
+                    let k_off = if fixed {
+                        let e = toc_off + i * 4;
+                        if e + 4 > blk.len() { break; }
+                        r_u16(&blk, e) as usize
+                    } else {
+                        let e = toc_off + i * 8;
+                        if e + 8 > blk.len() { break; }
+                        r_u16(&blk, e) as usize
+                    };
+                    let kp = key_base + k_off;
+                    if kp + 8 <= blk.len() {
+                        let hdr = r_u64(&blk, kp);
+                        sample_keys.push(format!("(id={},t={})", hdr & 0x0FFF_FFFF_FFFF_FFFF, hdr >> 60));
+                    }
+                }
+                format!(
+                    "omap_tree={}, paddr={}, root_type=0x{:08x}, o_type=0x{:08x}, btn_flags=0x{:04x}, level={}, nkeys={}, bt_flags=0x{:08x}, fs_flags=0x{:x}, encrypted={}, first_keys=[{}]",
+                    omap_tree, paddr, vol.root_tree_type, o_type, flags, level, nkeys, bt_flags, vol.fs_flags, vol.encrypted, sample_keys.join(",")
+                )
+            }
+            Err(e) => format!("read_block({}) error: {}", paddr, e),
+        }
+    }
+
     pub fn list_dir_by_inode(&mut self, vol: &ApfsVolumeSummary, dir_ino: u64) -> Result<Vec<ApfsDirEntry>> {
         let vol_omap_tree = self.volume_omap_tree_paddr(vol)?;
         // OBJ_PHYSICAL = 0x4000_0000; OBJ_VIRTUAL = 0x0000_0000
@@ -633,7 +695,11 @@ impl<R: Read + Seek> ApfsReader<R> {
             // and legacy/case-sensitive j_drec_key_t (10-byte header: 8-byte j_key + 2-byte len).
             let hashed_len = if k.len() >= 12 { (r_u32(&k, 8) & 0x3FF) as usize } else { 0 };
             let unhashed_len = r_u16(&k, 8) as usize;
-            let name_bytes = if k.len() >= 12 && hashed_len > 0 && 12 + hashed_len <= k.len() {
+            let name_bytes = if k.len() >= 12 && hashed_len > 0 && 12 + hashed_len == k.len() {
+                &k[12..12 + hashed_len]
+            } else if unhashed_len > 0 && 10 + unhashed_len == k.len() {
+                &k[10..10 + unhashed_len]
+            } else if k.len() >= 12 && hashed_len > 0 && 12 + hashed_len <= k.len() {
                 &k[12..12 + hashed_len]
             } else if unhashed_len > 0 && 10 + unhashed_len <= k.len() {
                 &k[10..10 + unhashed_len]
@@ -699,10 +765,11 @@ impl<R: Read + Seek> ApfsReader<R> {
             bail!("'{}' is a directory, not a file", path);
         }
         let vol_omap_tree = self.volume_omap_tree_paddr(vol)?;
+        let is_virtual = (vol.root_tree_type & 0x4000_0000) == 0;
 
         // Get private_id from INODE record (+8 in j_inode_val_t) for extent lookup
         let mut ino_recs = Vec::new();
-        self.fs_tree_scan_obj(vol_omap_tree, vol.root_tree_oid, true, None, ino, J_TYPE_INODE, &mut ino_recs, 0)?;
+        self.fs_tree_scan_obj(vol_omap_tree, vol.root_tree_oid, is_virtual, None, ino, J_TYPE_INODE, &mut ino_recs, 0)?;
         let private_id = ino_recs
             .first()
             .and_then(|(_, v)| if v.len() >= 16 { Some(r_u64(v, 8)) } else { None })
@@ -717,7 +784,7 @@ impl<R: Read + Seek> ApfsReader<R> {
             self.fs_tree_scan_obj(
                 vol_omap_tree,
                 vol.root_tree_oid,
-                true,
+                is_virtual,
                 None,
                 private_id,
                 J_TYPE_FILE_EXTENT,

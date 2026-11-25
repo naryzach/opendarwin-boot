@@ -91,6 +91,13 @@ enum Commands {
         #[arg(long)]
         path: String,
     },
+    /// Read-only diagnostic dump of all APFS volumes, /, /Users, and home directories on a drive or .img
+    DiagnoseApfs {
+        #[arg(short, long)]
+        device: String,
+        #[arg(short, long, default_value_t = 2)]
+        partition: u32,
+    },
     /// Inspect OpenCore config.plist, kexts, SSDTs, and drivers on a drive's EFI System Partition
     InspectEsp {
         #[arg(short, long)]
@@ -322,6 +329,10 @@ fn main() -> Result<()> {
         }
         Commands::InspectEsp { device } => {
             let res = odb_flash::efi_manager::inspect_esp_filesystem(&device)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::DiagnoseApfs { device, partition } => {
+            let res = odb_flash::diagnose_apfs_drive(&device, partition)?;
             println!("{}", serde_json::to_string_pretty(&res)?);
         }
         Commands::InstallEfi { device, efi_dir } => {
