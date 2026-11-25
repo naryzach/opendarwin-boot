@@ -508,27 +508,88 @@ pub fn solve_build_plan(
             );
         }
         if intel_gen == Some(8) || intel_gen == Some(9) || intel_gen == Some(10) {
+            // Prevent black screen at gIOScreenLockState 3 on Coffee Lake / Comet Lake desktop HDMI:
+            //   igfxonln=1         -> force online display status on HDMI/DP
+            //   igfxagdc=0         -> disable AGDC black-screen probe on Z390/desktop HDMI
+            //   agdpmod=vit9696    -> prevent iMac19,1/20,1 AGDP from black-screening motherboard outputs
+            extra_boot_args.push("igfxonln=1".to_string());
+            extra_boot_args.push("igfxagdc=0".to_string());
+            extra_boot_args.push("agdpmod=vit9696".to_string());
+
             // 07009B3E (base64: BwCbPg==) = Coffee Lake / Comet Lake desktop display-out framebuffer
+            // Stock 07009B3E marks all 3 connectors as DisplayPort (00040000); patch HDMI connectors (00080000 = AAgAAA==).
+            let is_hdmi_only_board = board_mfg_upper.contains("GIGABYTE") && board_upper.contains("Z390");
+            let mut igpu_props = vec![
+                DevicePropertyEntry {
+                    key: "AAPL,ig-platform-id".to_string(),
+                    value_type: "data".to_string(),
+                    value: "BwCbPg==".to_string(),
+                },
+                DevicePropertyEntry {
+                    key: "framebuffer-patch-enable".to_string(),
+                    value_type: "data".to_string(),
+                    value: "AQAAAA==".to_string(),
+                },
+                DevicePropertyEntry {
+                    key: "framebuffer-stolenmem".to_string(),
+                    value_type: "data".to_string(),
+                    value: "AAAwAQ==".to_string(), // 19 MB (00003001)
+                },
+                DevicePropertyEntry {
+                    key: "framebuffer-fbmem".to_string(),
+                    value_type: "data".to_string(),
+                    value: "AACQAA==".to_string(), // 9 MB (00009000)
+                },
+                DevicePropertyEntry {
+                    key: "framebuffer-unifiedmem".to_string(),
+                    value_type: "data".to_string(),
+                    value: "AAAAgA==".to_string(), // 2048 MB VRAM (00000080)
+                },
+                DevicePropertyEntry {
+                    key: "enable-hdmi20".to_string(),
+                    value_type: "data".to_string(),
+                    value: "AQAAAA==".to_string(),
+                },
+            ];
+            if is_hdmi_only_board {
+                // Gigabyte Z390 AORUS PRO / ELITE / MASTER has rear HDMI only: patch con0, con1, and con2 to HDMI (00080000)
+                igpu_props.push(DevicePropertyEntry {
+                    key: "framebuffer-con0-enable".to_string(),
+                    value_type: "data".to_string(),
+                    value: "AQAAAA==".to_string(),
+                });
+                igpu_props.push(DevicePropertyEntry {
+                    key: "framebuffer-con0-type".to_string(),
+                    value_type: "data".to_string(),
+                    value: "AAgAAA==".to_string(),
+                });
+            }
+            // Patch con1 and con2 to HDMI (00080000) for all desktop Coffee Lake / Comet Lake boards
+            igpu_props.push(DevicePropertyEntry {
+                key: "framebuffer-con1-enable".to_string(),
+                value_type: "data".to_string(),
+                value: "AQAAAA==".to_string(),
+            });
+            igpu_props.push(DevicePropertyEntry {
+                key: "framebuffer-con1-type".to_string(),
+                value_type: "data".to_string(),
+                value: "AAgAAA==".to_string(),
+            });
+            igpu_props.push(DevicePropertyEntry {
+                key: "framebuffer-con2-enable".to_string(),
+                value_type: "data".to_string(),
+                value: "AQAAAA==".to_string(),
+            });
+            igpu_props.push(DevicePropertyEntry {
+                key: "framebuffer-con2-type".to_string(),
+                value_type: "data".to_string(),
+                value: "AAgAAA==".to_string(),
+            });
+
             device_properties.push(DevicePropertyBlock {
                 pci_path: "PciRoot(0x0)/Pci(0x2,0x0)".to_string(),
-                comment: "Intel UHD 630 Desktop Display Framebuffer (Coffee Lake / Comet Lake)".to_string(),
-                properties: vec![
-                    DevicePropertyEntry {
-                        key: "AAPL,ig-platform-id".to_string(),
-                        value_type: "data".to_string(),
-                        value: "BwCbPg==".to_string(),
-                    },
-                    DevicePropertyEntry {
-                        key: "framebuffer-patch-enable".to_string(),
-                        value_type: "data".to_string(),
-                        value: "AQAAAA==".to_string(),
-                    },
-                    DevicePropertyEntry {
-                        key: "framebuffer-stolenmem".to_string(),
-                        value_type: "data".to_string(),
-                        value: "AAAwAQ==".to_string(),
-                    },
-                ],
+                comment: "Intel UHD 630 Desktop HDMI/DP Framebuffer (Coffee Lake / Comet Lake)".to_string(),
+                properties: igpu_props,
             });
             if !has_visible_intel_igpu {
                 hardware_compat.push(HardwareDriverItem {
