@@ -4,6 +4,10 @@ use std::io::{Read, Seek, SeekFrom};
 
 const OBJ_TYPE_MASK: u32 = 0x0000_FFFF;
 const OBJ_TYPE_NX_SUPERBLOCK: u32 = 0x01;
+const OBJ_TYPE_SPACEMAN: u32 = 0x05;
+const OBJ_TYPE_SPACEMAN_CAB: u32 = 0x06;
+const OBJ_TYPE_SPACEMAN_CIB: u32 = 0x07;
+const OBJ_TYPE_CHECKPOINT_MAP: u32 = 0x0C;
 const OBJ_TYPE_FS: u32 = 0x0D;
 
 const BTNODE_ROOT: u16 = 0x0001;
@@ -132,6 +136,49 @@ fn apfs_role_name(role: u16) -> String {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ApfsAllocationPlan {
+    pub block_size: u32,
+    pub total_blocks: u64,
+    pub free_blocks: u64,
+    pub allocated_blocks: u64,
+    /// Sorted, merged absolute byte ranges `[start, end)` relative to start of the physical disk.
+    pub byte_ranges: Vec<(u64, u64)>,
+}
+
+pub fn verify_apfs_fletcher64(block: &[u8]) -> bool {
+    if block.len() < 32 || block.len() % 4 != 0 {
+        return false;
+    }
+    const MOD: u64 = 0xFFFF_FFFF;
+    let mut sum1: u64 = 0;
+    let mut sum2: u64 = 0;
+    for chunk in block[8..].chunks_exact(4) {
+        let w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as u64;
+        sum1 = (sum1 + w) % MOD;
+        sum2 = (sum2 + sum1) % MOD;
+    }
+    let stored = r_u64(block, 0);
+    let c1 = stored & MOD;
+    let c2 = stored >> 32;
+    ((sum1 + sum2 + c1) % MOD == 0) && ((sum1 + c1 + c2) % MOD == 0)
+}
+
+#[cfg(test)]
+fn compute_apfs_fletcher64(block: &[u8]) -> u64 {
+    const MOD: u64 = 0xFFFF_FFFF;
+    let mut sum1: u64 = 0;
+    let mut sum2: u64 = 0;
+    for chunk in block[8..].chunks_exact(4) {
+        let w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as u64;
+        sum1 = (sum1 + w) % MOD;
+        sum2 = (sum2 + sum1) % MOD;
+    }
+    let c1 = MOD - ((sum1 + sum2) % MOD);
+    let c2 = MOD - ((sum1 + c1) % MOD);
+    (c2 << 32) | c1
+}
+
 pub struct ApfsReader<R: Read + Seek> {
     inner: R,
     part_offset: u64,
@@ -141,6 +188,13 @@ pub struct ApfsReader<R: Read + Seek> {
     pub latest_xid: u64,
     pub container_omap_tree_paddr: u64,
     pub fs_oids: Vec<u64>,
+    xp_desc_blocks: u32,
+    xp_desc_base: u64,
+    xp_data_blocks: u32,
+    xp_data_base: u64,
+    xp_desc_index: u32,
+    xp_desc_len: u32,
+    spaceman_oid: u64,
 }
 
 impl<R: Read + Seek> ApfsReader<R> {
@@ -181,6 +235,13 @@ impl<R: Read + Seek> ApfsReader<R> {
 
         let block_count = r_u64(&best_sb, 40);
         let container_uuid = fmt_uuid(&best_sb[72..88]);
+        let best_xp_desc_blocks = r_u32(&best_sb, 104);
+        let best_xp_data_blocks = r_u32(&best_sb, 108);
+        let best_xp_desc_base = r_u64(&best_sb, 112);
+        let best_xp_data_base = r_u64(&best_sb, 120);
+        let best_xp_desc_index = r_u32(&best_sb, 136);
+        let best_xp_desc_len = r_u32(&best_sb, 140);
+        let spaceman_oid = r_u64(&best_sb, 152);
         let nx_omap_oid = r_u64(&best_sb, 160);
         let max_fs = (r_u32(&best_sb, 180) as usize).min(100);
         let mut fs_oids = Vec::new();
@@ -209,6 +270,13 @@ impl<R: Read + Seek> ApfsReader<R> {
             latest_xid: best_xid,
             container_omap_tree_paddr,
             fs_oids,
+            xp_desc_blocks: best_xp_desc_blocks,
+            xp_desc_base: best_xp_desc_base,
+            xp_data_blocks: best_xp_data_blocks,
+            xp_data_base: best_xp_data_base,
+            xp_desc_index: best_xp_desc_index,
+            xp_desc_len: best_xp_desc_len,
+            spaceman_oid,
         })
     }
 
@@ -850,6 +918,332 @@ impl<R: Read + Seek> ApfsReader<R> {
             truncated,
         })
     }
+
+    /// Reads the APFS Space Manager (`spaceman`) chunk-info bitmaps and returns mathematically
+    /// self-verified allocated byte ranges (absolute disk offsets) so sparse backups can skip
+    /// unallocated APFS free space without reading it from disk.
+    ///
+    /// Every checkpoint map, spaceman header, CAB, and CIB is verified with APFS Fletcher-64,
+    /// and total/free block counts are cross-checked against every bitmap block. If any check
+    /// fails (e.g. Fusion tier-2 or checkpoint tree), returns `Err` so the caller safely falls
+    /// back to a full scan with zero-block skipping.
+    pub fn read_allocated_byte_ranges(&mut self, merge_gap_bytes: u64) -> Result<ApfsAllocationPlan> {
+        let bs = self.block_size as u64;
+        if (self.xp_desc_blocks & 0x8000_0000) != 0 || self.xp_desc_blocks == 0 || self.xp_desc_blocks > 4096 {
+            bail!("APFS checkpoint descriptor area uses unsupported tree or invalid block count");
+        }
+        if self.spaceman_oid == 0 {
+            bail!("APFS superblock has zero spaceman OID");
+        }
+
+        // 1. Find spaceman physical address & byte length from checkpoint map matching latest_xid
+        let desc_len = if self.xp_desc_len > 0 && self.xp_desc_len <= self.xp_desc_blocks {
+            self.xp_desc_len
+        } else {
+            self.xp_desc_blocks
+        };
+        let mut sm_loc: Option<(u64, u32)> = None;
+        for k in 0..desc_len {
+            let idx = (self.xp_desc_index.wrapping_add(k)) % self.xp_desc_blocks;
+            let paddr = self.xp_desc_base.checked_add(idx as u64).context("xp_desc overflow")?;
+            let blk = self.read_block(paddr)?;
+            let o_type = r_u32(&blk, 24) & OBJ_TYPE_MASK;
+            let o_xid = r_u64(&blk, 16);
+            if o_type == OBJ_TYPE_CHECKPOINT_MAP && o_xid == self.latest_xid {
+                if !verify_apfs_fletcher64(&blk) {
+                    bail!("APFS checkpoint map Fletcher-64 mismatch at block {}", paddr);
+                }
+                let cpm_count = r_u32(&blk, 36) as usize;
+                for j in 0..cpm_count {
+                    let off = 40 + j * 40;
+                    if off + 40 > blk.len() {
+                        break;
+                    }
+                    let cpm_size = r_u32(&blk, off + 8);
+                    let cpm_oid = r_u64(&blk, off + 24);
+                    let cpm_paddr = r_u64(&blk, off + 32);
+                    if cpm_oid == self.spaceman_oid {
+                        sm_loc = Some((cpm_paddr, cpm_size));
+                        break;
+                    }
+                }
+                if sm_loc.is_some() {
+                    break;
+                }
+            }
+        }
+        let (sm_paddr, sm_size_raw) = sm_loc.context("Could not locate APFS spaceman in latest checkpoint map")?;
+        let sm_size = (sm_size_raw as usize).max(self.block_size as usize);
+        if sm_size > 16 * 1024 * 1024 || sm_size % (self.block_size as usize) != 0 {
+            bail!("Unexpected APFS spaceman size: {}", sm_size);
+        }
+
+        // 2. Read & verify spaceman_phys_t
+        let mut sm_buf = vec![0u8; sm_size];
+        let sm_off = self
+            .part_offset
+            .checked_add(sm_paddr.saturating_mul(bs))
+            .context("spaceman offset overflow")?;
+        self.inner.seek(SeekFrom::Start(sm_off))?;
+        self.inner.read_exact(&mut sm_buf)?;
+        let sm_type = r_u32(&sm_buf, 24) & OBJ_TYPE_MASK;
+        if sm_type != OBJ_TYPE_SPACEMAN {
+            bail!("Expected APFS spaceman object (0x05), got 0x{:x}", sm_type);
+        }
+        if !verify_apfs_fletcher64(&sm_buf) {
+            bail!("APFS spaceman Fletcher-64 checksum mismatch");
+        }
+        if sm_buf.len() < 200 {
+            bail!("APFS spaceman object too small");
+        }
+
+        let sm_block_size = r_u32(&sm_buf, 32);
+        if sm_block_size != self.block_size {
+            bail!("APFS spaceman block size {} != container block size {}", sm_block_size, self.block_size);
+        }
+        // sm_dev[0] (SD_MAIN) at +48, sm_dev[1] (SD_TIER2) at +96
+        let dev0_blocks = r_u64(&sm_buf, 48);
+        let dev0_cib_count = r_u32(&sm_buf, 48 + 16) as usize;
+        let dev0_cab_count = r_u32(&sm_buf, 48 + 20) as usize;
+        let dev0_free_count = r_u64(&sm_buf, 48 + 24);
+        let dev0_addr_offset = r_u32(&sm_buf, 48 + 32) as usize;
+        let dev1_blocks = r_u64(&sm_buf, 96);
+
+        if dev1_blocks != 0 {
+            bail!("APFS Fusion Drive (tier-2) detected — falling back to full scan");
+        }
+        if dev0_blocks != self.block_count {
+            bail!(
+                "APFS spaceman block count {} != container block count {}",
+                dev0_blocks,
+                self.block_count
+            );
+        }
+
+        let sm_ip_block_count = r_u64(&sm_buf, 152);
+        let sm_ip_bm_block_count = r_u32(&sm_buf, 164) as u64;
+        let sm_ip_bm_base = r_u64(&sm_buf, 168);
+        let sm_ip_base = r_u64(&sm_buf, 176);
+
+        // 3. Collect physical addresses of all Chunk Info Blocks (CIBs)
+        let mut cib_paddrs: Vec<u64> = Vec::with_capacity(dev0_cib_count);
+        if dev0_cab_count > 0 {
+            for i in 0..dev0_cab_count {
+                let off = dev0_addr_offset + i * 8;
+                if off + 8 > sm_buf.len() {
+                    bail!("CAB address table exceeds spaceman object bounds");
+                }
+                let cab_paddr = r_u64(&sm_buf, off);
+                let cab_blk = self.read_block(cab_paddr)?;
+                if (r_u32(&cab_blk, 24) & OBJ_TYPE_MASK) != OBJ_TYPE_SPACEMAN_CAB {
+                    bail!("Expected APFS CAB object (0x06) at block {}", cab_paddr);
+                }
+                if !verify_apfs_fletcher64(&cab_blk) {
+                    bail!("APFS CAB Fletcher-64 checksum mismatch at block {}", cab_paddr);
+                }
+                let cab_cib_count = r_u32(&cab_blk, 36) as usize;
+                for j in 0..cab_cib_count {
+                    let coff = 40 + j * 8;
+                    if coff + 8 > cab_blk.len() {
+                        bail!("CAB CIB list exceeds block bounds");
+                    }
+                    cib_paddrs.push(r_u64(&cab_blk, coff));
+                }
+            }
+        } else {
+            for i in 0..dev0_cib_count {
+                let off = dev0_addr_offset + i * 8;
+                if off + 8 > sm_buf.len() {
+                    bail!("CIB address table exceeds spaceman object bounds");
+                }
+                cib_paddrs.push(r_u64(&sm_buf, off));
+            }
+        }
+        if cib_paddrs.len() != dev0_cib_count {
+            bail!(
+                "Resolved {} CIBs but spaceman expected {}",
+                cib_paddrs.len(),
+                dev0_cib_count
+            );
+        }
+
+        // 4. Parse every CIB + bitmap block with strict accounting verification
+        let mut block_ranges: Vec<(u64, u64)> = Vec::new();
+        let mut sum_blocks: u64 = 0;
+        let mut sum_free: u64 = 0;
+
+        for cib_paddr in cib_paddrs {
+            let cib_blk = self.read_block(cib_paddr)?;
+            if (r_u32(&cib_blk, 24) & OBJ_TYPE_MASK) != OBJ_TYPE_SPACEMAN_CIB {
+                bail!("Expected APFS CIB object (0x07) at block {}", cib_paddr);
+            }
+            if !verify_apfs_fletcher64(&cib_blk) {
+                bail!("APFS CIB Fletcher-64 checksum mismatch at block {}", cib_paddr);
+            }
+            let chunk_count = r_u32(&cib_blk, 36) as usize;
+            for j in 0..chunk_count {
+                let off = 40 + j * 32;
+                if off + 32 > cib_blk.len() {
+                    bail!("CIB chunk_info array exceeds block bounds");
+                }
+                let ci_addr = r_u64(&cib_blk, off + 8);
+                let ci_block_count = r_u32(&cib_blk, off + 16) as u64;
+                let ci_free_count = r_u32(&cib_blk, off + 20) as u64;
+                let ci_bitmap_addr = r_u64(&cib_blk, off + 24);
+
+                if ci_free_count > ci_block_count || ci_addr.saturating_add(ci_block_count) > self.block_count {
+                    bail!("Invalid APFS chunk_info bounds at chunk addr {}", ci_addr);
+                }
+                sum_blocks += ci_block_count;
+                sum_free += ci_free_count;
+
+                if ci_bitmap_addr == 0 {
+                    // APFS spec: ci_bitmap_addr == 0 means the entire chunk is unallocated
+                    if ci_free_count != ci_block_count {
+                        bail!(
+                            "APFS chunk at {} has bitmap_addr=0 but free_count {} != block_count {}",
+                            ci_addr,
+                            ci_free_count,
+                            ci_block_count
+                        );
+                    }
+                    continue;
+                }
+                if ci_free_count == 0 {
+                    block_ranges.push((ci_addr, ci_addr + ci_block_count));
+                    continue;
+                }
+
+                // Partially allocated chunk: scan its 1-bit-per-block bitmap
+                let bm = self.read_block(ci_bitmap_addr)?;
+                if (bm.len() as u64) * 8 < ci_block_count {
+                    bail!("APFS bitmap block too small for {} blocks", ci_block_count);
+                }
+                let mut counted_free: u64 = 0;
+                let mut run_start: Option<u64> = None;
+                let full_bytes = (ci_block_count / 8) as usize;
+                for byte_idx in 0..full_bytes {
+                    let byte = bm[byte_idx];
+                    if byte == 0x00 {
+                        counted_free += 8;
+                        if let Some(rs) = run_start.take() {
+                            block_ranges.push((rs, ci_addr + (byte_idx as u64) * 8));
+                        }
+                    } else if byte == 0xFF {
+                        if run_start.is_none() {
+                            run_start = Some(ci_addr + (byte_idx as u64) * 8);
+                        }
+                    } else {
+                        for bit in 0..8u64 {
+                            let blk = ci_addr + (byte_idx as u64) * 8 + bit;
+                            if (byte & (1 << bit)) != 0 {
+                                if run_start.is_none() {
+                                    run_start = Some(blk);
+                                }
+                            } else {
+                                counted_free += 1;
+                                if let Some(rs) = run_start.take() {
+                                    block_ranges.push((rs, blk));
+                                }
+                            }
+                        }
+                    }
+                }
+                // Trailing bits if ci_block_count is not a multiple of 8
+                for b in ((full_bytes as u64) * 8)..ci_block_count {
+                    let byte = bm[(b / 8) as usize];
+                    let blk = ci_addr + b;
+                    if (byte & (1 << (b % 8))) != 0 {
+                        if run_start.is_none() {
+                            run_start = Some(blk);
+                        }
+                    } else {
+                        counted_free += 1;
+                        if let Some(rs) = run_start.take() {
+                            block_ranges.push((rs, blk));
+                        }
+                    }
+                }
+                if let Some(rs) = run_start {
+                    block_ranges.push((rs, ci_addr + ci_block_count));
+                }
+                if counted_free != ci_free_count {
+                    bail!(
+                        "APFS chunk bitmap verification failed at {}: counted {} free bits != header {}",
+                        ci_addr,
+                        counted_free,
+                        ci_free_count
+                    );
+                }
+            }
+        }
+
+        if sum_blocks != dev0_blocks || sum_free != dev0_free_count {
+            bail!(
+                "APFS spaceman accounting mismatch: summed {}/{} vs header {}/{}",
+                sum_free,
+                sum_blocks,
+                dev0_free_count,
+                dev0_blocks
+            );
+        }
+
+        // 5. Unconditionally protect critical APFS container metadata regions
+        let edge = 1024u64.min(self.block_count);
+        block_ranges.push((0, edge));
+        block_ranges.push((self.block_count.saturating_sub(edge), self.block_count));
+        block_ranges.push((
+            self.xp_desc_base,
+            (self.xp_desc_base + self.xp_desc_blocks as u64).min(self.block_count),
+        ));
+        if (self.xp_data_blocks & 0x8000_0000) == 0 && self.xp_data_blocks > 0 {
+            block_ranges.push((
+                self.xp_data_base,
+                (self.xp_data_base + self.xp_data_blocks as u64).min(self.block_count),
+            ));
+        }
+        if sm_ip_block_count > 0 && sm_ip_base < self.block_count {
+            block_ranges.push((
+                sm_ip_base,
+                sm_ip_base.saturating_add(sm_ip_block_count).min(self.block_count),
+            ));
+        }
+        if sm_ip_bm_block_count > 0 && sm_ip_bm_base < self.block_count {
+            block_ranges.push((
+                sm_ip_bm_base,
+                sm_ip_bm_base.saturating_add(sm_ip_bm_block_count).min(self.block_count),
+            ));
+        }
+
+        // Convert to sorted, merged absolute byte ranges
+        let mut byte_ranges: Vec<(u64, u64)> = block_ranges
+            .into_iter()
+            .filter(|(s, e)| e > s)
+            .map(|(s, e)| (self.part_offset + s * bs, self.part_offset + e * bs))
+            .collect();
+        byte_ranges.sort_by_key(|r| r.0);
+
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(byte_ranges.len());
+        for (s, e) in byte_ranges {
+            if let Some(last) = merged.last_mut() {
+                if s <= last.1.saturating_add(merge_gap_bytes) {
+                    if e > last.1 {
+                        last.1 = e;
+                    }
+                    continue;
+                }
+            }
+            merged.push((s, e));
+        }
+
+        Ok(ApfsAllocationPlan {
+            block_size: self.block_size,
+            total_blocks: self.block_count,
+            free_blocks: dev0_free_count,
+            allocated_blocks: self.block_count.saturating_sub(dev0_free_count),
+            byte_ranges: merged,
+        })
+    }
 }
 
 fn extract_plist_string(xml: &str, key: &str) -> Option<String> {
@@ -859,4 +1253,121 @@ fn extract_plist_string(xml: &str, key: &str) -> Option<String> {
     let s1 = rest.find("<string>")?;
     let s2 = rest[s1 + 8..].find("</string>")?;
     Some(rest[s1 + 8..s1 + 8 + s2].trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn w_u32(buf: &mut [u8], off: usize, v: u32) {
+        buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    fn w_u64(buf: &mut [u8], off: usize, v: u64) {
+        buf[off..off + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    fn seal_block(buf: &mut [u8]) {
+        let cksum = compute_apfs_fletcher64(buf);
+        w_u64(buf, 0, cksum);
+    }
+
+    #[test]
+    fn fletcher64_and_spaceman_allocation_scan_work() {
+        let bs = 4096usize;
+        let total_blocks = 8192u64; // 32 MiB synthetic APFS container
+        let part_offset = 65536u64;
+        let mut disk = vec![0u8; part_offset as usize + (total_blocks as usize) * bs];
+
+        let put_blk = |disk: &mut [u8], paddr: u64, data: &[u8]| {
+            let off = part_offset as usize + (paddr as usize) * bs;
+            disk[off..off + bs].copy_from_slice(data);
+        };
+
+        // Block 10: container omap
+        let mut omap = vec![0u8; bs];
+        w_u64(&mut omap, 48, 11);
+        put_blk(&mut disk, 10, &omap);
+
+        // Block 20: checkpoint map (xid = 42) mapping spaceman OID 100 -> paddr 30
+        let mut cpm = vec![0u8; bs];
+        w_u64(&mut cpm, 16, 42);
+        w_u32(&mut cpm, 24, OBJ_TYPE_CHECKPOINT_MAP);
+        w_u32(&mut cpm, 36, 1); // cpm_count
+        w_u32(&mut cpm, 40 + 8, bs as u32); // cpm_size
+        w_u64(&mut cpm, 40 + 24, 100); // cpm_oid
+        w_u64(&mut cpm, 40 + 32, 30); // cpm_paddr
+        seal_block(&mut cpm);
+        assert!(verify_apfs_fletcher64(&cpm));
+        put_blk(&mut disk, 20, &cpm);
+
+        // Block 31: CIB with 2 chunks of 4096 blocks each
+        // Chunk 0 (0..4096): bitmap at block 32, blocks 0..16 and 2048..2064 allocated (32 allocated, 4064 free)
+        // Chunk 1 (4096..8192): completely free (ci_bitmap_addr = 0, free = 4096)
+        let mut bm = vec![0u8; bs];
+        bm[0] = 0xFF; // blocks 0..8
+        bm[1] = 0xFF; // blocks 8..16
+        bm[256] = 0xFF; // blocks 2048..2056
+        bm[257] = 0xFF; // blocks 2056..2064
+        put_blk(&mut disk, 32, &bm);
+
+        let mut cib = vec![0u8; bs];
+        w_u32(&mut cib, 24, OBJ_TYPE_SPACEMAN_CIB);
+        w_u32(&mut cib, 36, 2); // 2 chunk_info_t
+        // chunk 0
+        w_u64(&mut cib, 40 + 8, 0);
+        w_u32(&mut cib, 40 + 16, 4096);
+        w_u32(&mut cib, 40 + 20, 4064);
+        w_u64(&mut cib, 40 + 24, 32);
+        // chunk 1 (all free)
+        w_u64(&mut cib, 40 + 32 + 8, 4096);
+        w_u32(&mut cib, 40 + 32 + 16, 4096);
+        w_u32(&mut cib, 40 + 32 + 20, 4096);
+        w_u64(&mut cib, 40 + 32 + 24, 0);
+        seal_block(&mut cib);
+        put_blk(&mut disk, 31, &cib);
+
+        // Block 30: spaceman_phys_t
+        let mut sm = vec![0u8; bs];
+        w_u64(&mut sm, 16, 42);
+        w_u32(&mut sm, 24, OBJ_TYPE_SPACEMAN);
+        w_u32(&mut sm, 32, bs as u32); // sm_block_size
+        w_u64(&mut sm, 48, total_blocks); // sm_dev[0].sm_block_count
+        w_u64(&mut sm, 48 + 8, 2); // sm_chunk_count
+        w_u32(&mut sm, 48 + 16, 1); // sm_cib_count
+        w_u32(&mut sm, 48 + 20, 0); // sm_cab_count
+        w_u64(&mut sm, 48 + 24, 4064 + 4096); // sm_free_count
+        w_u32(&mut sm, 48 + 32, 256); // sm_addr_offset
+        w_u64(&mut sm, 256, 31); // CIB 0 paddr = 31
+        seal_block(&mut sm);
+        put_blk(&mut disk, 30, &sm);
+
+        // Block 0: NXSB superblock
+        let mut sb = vec![0u8; bs];
+        w_u64(&mut sb, 16, 42);
+        w_u32(&mut sb, 24, OBJ_TYPE_NX_SUPERBLOCK);
+        sb[32..36].copy_from_slice(b"NXSB");
+        w_u32(&mut sb, 36, bs as u32);
+        w_u64(&mut sb, 40, total_blocks);
+        w_u32(&mut sb, 104, 4); // xp_desc_blocks
+        w_u32(&mut sb, 108, 4); // xp_data_blocks
+        w_u64(&mut sb, 112, 20); // xp_desc_base
+        w_u64(&mut sb, 120, 30); // xp_data_base
+        w_u32(&mut sb, 136, 0); // xp_desc_index
+        w_u32(&mut sb, 140, 2); // xp_desc_len
+        w_u64(&mut sb, 152, 100); // nx_spaceman_oid
+        w_u64(&mut sb, 160, 10); // nx_omap_oid
+        seal_block(&mut sb);
+        put_blk(&mut disk, 0, &sb);
+
+        let mut reader = ApfsReader::open(Cursor::new(disk), part_offset).unwrap();
+        let plan = reader.read_allocated_byte_ranges(0).unwrap();
+        assert_eq!(plan.total_blocks, total_blocks);
+        assert_eq!(plan.free_blocks, 8160);
+        assert_eq!(plan.allocated_blocks, 32);
+        // Must include blocks 2048..2064 and skip middle free region (e.g. blocks 4096..7000)
+        let target_alloc = part_offset + 2048 * (bs as u64);
+        assert!(plan.byte_ranges.iter().any(|&(s, e)| target_alloc >= s && target_alloc < e));
+        let target_free = part_offset + 5000 * (bs as u64);
+        assert!(!plan.byte_ranges.iter().any(|&(s, e)| target_free >= s && target_free < e));
+    }
 }

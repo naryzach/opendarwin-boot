@@ -11,3 +11,4 @@ anyhow.workspace = true
 fatfs = "0.3"
 crc32fast = "1.4"
 fscommon = "0.1"
+flate2 = "1"

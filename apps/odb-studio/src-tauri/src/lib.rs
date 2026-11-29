@@ -1,8 +1,8 @@
 use odb_fetch::{DownloadSummary, MacRecoveryBoard, RECOVERY_CATALOG};
 use odb_flash::{
-    ApfsFilePreview, BootConfigEditResult, BootConfigPatch, DriveBrowseResult, EspBackupInfo,
-    EspBootConfigSummary, EspInstallSummary, FlashSummary, ImageBuildSummary, MacBackupSummary,
-    MacDriveInspectSummary, TargetDriveInfo,
+    ApfsFilePreview, BootConfigEditResult, BootConfigPatch, DiskRestoreSummary, DiskSnapshotInfo,
+    DriveBrowseResult, EspBackupInfo, EspBootConfigSummary, EspInstallSummary, FlashSummary,
+    ImageBuildSummary, MacBackupSummary, MacDriveInspectSummary, TargetDriveInfo,
 };
 use odb_kc::{AdHocSignSummary, AmbrosiaUnpackSummary, Im4pUnpackSummary, MachOInspectResult};
 use odb_probe::{FirmwareDumpSummary, HardwareProfile};
@@ -840,16 +840,60 @@ async fn cmd_backup_macos(
     let res = tauri::async_runtime::spawn_blocking(move || {
         odb_flash::backup_macos_drive(&dev, &mode_clone, &backups_dir, |msg| {
             let _ = app_clone.emit("odb-status", msg);
+            let _ = app_clone.emit("backup-progress", msg);
         })
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?
     .map_err(|e| e.to_string())?;
+    let _ = app.emit("backup-progress", "");
     let _ = app.emit(
         "odb-status",
         format!(
             "macOS {} backup complete ({} files, {} bytes) -> {}",
             res.mode, res.files_copied, res.total_bytes, res.backup_path
+        ),
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+async fn cmd_list_disk_snapshots(app: AppHandle) -> Result<Vec<DiskSnapshotInfo>, String> {
+    let backups_dir = default_workspace_root(&app).join("backups");
+    tauri::async_runtime::spawn_blocking(move || odb_flash::list_disk_snapshots(&backups_dir))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cmd_restore_disk_snapshot(
+    app: AppHandle,
+    device_path: String,
+    snapshot_path: String,
+) -> Result<DiskRestoreSummary, String> {
+    let _ = app.emit(
+        "odb-status",
+        format!("Restoring disk snapshot {} onto {}...", snapshot_path, device_path),
+    );
+    let app_clone = app.clone();
+    let dev = device_path.clone();
+    let pb = PathBuf::from(&snapshot_path);
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        odb_flash::restore_disk_snapshot(&dev, &pb, |msg| {
+            let _ = app_clone.emit("odb-status", msg);
+            let _ = app_clone.emit("backup-progress", msg);
+        })
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit("backup-progress", "");
+    let _ = app.emit(
+        "odb-status",
+        format!(
+            "Restored {} ({} chunks, {} bytes) onto {}",
+            res.format, res.chunks_restored, res.bytes_written, res.device_path
         ),
     );
     Ok(res)
@@ -1293,6 +1337,8 @@ pub fn run() {
             cmd_list_esp_backups,
             cmd_restore_esp,
             cmd_backup_macos,
+            cmd_list_disk_snapshots,
+            cmd_restore_disk_snapshot,
             cmd_install_efi_to_esp,
             cmd_build_image,
             cmd_flash_usb,

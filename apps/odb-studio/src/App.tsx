@@ -299,6 +299,33 @@ interface PendingConfirm {
   onConfirm: () => Promise<void>;
 }
 
+interface DiskSnapshotInfo {
+  id: string;
+  created_at_epoch: number;
+  device_path: string;
+  drive_model: string;
+  format: string;
+  disk_size_bytes: number;
+  snapshot_size_bytes: number;
+  allocated_bytes_read: number;
+  skipped_free_bytes: number;
+  skipped_zero_bytes: number;
+  saved_chunks: number;
+  apfs_aware: boolean;
+  macos_summary?: string | null;
+  snapshot_path: string;
+  notes: string[];
+}
+
+interface DiskRestoreSummary {
+  device_path: string;
+  snapshot_path: string;
+  format: string;
+  chunks_restored: number;
+  bytes_written: number;
+  elapsed_secs: number;
+}
+
 const MACOS_RELEASES = [
   { value: "catalina-10.15", label: "macOS Catalina 10.15 (x86_64 · Legacy/Upgrade)" },
   { value: "bigsur-11", label: "macOS Big Sur 11 (x86_64)" },
@@ -348,6 +375,8 @@ export default function App() {
   const [profile, setProfile] = useState<HardwareProfile | null>(null);
   const [plan, setPlan] = useState<BuildPlan | null>(null);
   const [espBackups, setEspBackups] = useState<EspBackupInfo[]>([]);
+  const [diskSnapshots, setDiskSnapshots] = useState<DiskSnapshotInfo[]>([]);
+  const [backupProgress, setBackupProgress] = useState<string>("");
   const [lastMacBackup, setLastMacBackup] = useState<MacBackupSummary | null>(null);
 
   // Boot & EFI Builder state
@@ -494,9 +523,13 @@ export default function App() {
       setStatusLine(e.payload);
       appendLog(e.payload);
     });
+    const u3 = listen<string>("backup-progress", (e) => {
+      setBackupProgress(e.payload || "");
+    });
     return () => {
       u1.then((f) => f());
       u2.then((f) => f());
+      u3.then((f) => f());
     };
   }, []);
 
@@ -504,6 +537,15 @@ export default function App() {
     try {
       const list = await invoke<EspBackupInfo[]>("cmd_list_esp_backups");
       setEspBackups(list);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function refreshDiskSnapshots() {
+    try {
+      const list = await invoke<DiskSnapshotInfo[]>("cmd_list_disk_snapshots");
+      setDiskSnapshots(list);
     } catch {
       // ignore
     }
@@ -552,32 +594,43 @@ export default function App() {
     });
   }
 
-  function promptBackupMacos(drive: TargetDriveInfo, mode: "user_data" | "raw_esp" | "raw_disk") {
+  function promptBackupMacos(drive: TargetDriveInfo, mode: "user_data" | "raw_esp" | "raw_disk" | "smart_disk") {
     requestConfirm({
       severity: "warn",
       title:
         mode === "user_data"
           ? `Back Up macOS User Data from ${drive.model}?`
-          : mode === "raw_disk"
-            ? `Create Full Raw Disk Snapshot (.img) of ${drive.model} (${fmtBytes(drive.size_bytes)})?`
-            : `Create Raw EFI Partition Snapshot (.img) of ${drive.model}?`,
+          : mode === "smart_disk"
+            ? `Create Smart Disk Snapshot (.odbimg) of ${drive.model}?`
+            : mode === "raw_disk"
+              ? `Create Full Raw Disk Snapshot (.img) of ${drive.model} (${fmtBytes(drive.size_bytes)})?`
+              : `Create Raw EFI Partition Snapshot (.img) of ${drive.model}?`,
       description:
         mode === "user_data"
           ? "Read-only APFS backup of /Users home directories (Desktop, Documents, Downloads, dotfiles, Clover/EFI backups) + SystemVersion.plist into your Studio backups folder."
-          : mode === "raw_disk"
-            ? "Streams a complete bit-for-bit sector snapshot (.img) of the entire physical drive (EFI + APFS macOS) so you can roll back completely if an OS upgrade fails. Make sure your workspace drive has enough free space."
-            : "Creates an exact sector-by-sector .img snapshot of the drive's FAT32 EFI System Partition in your Studio backups folder.",
+          : mode === "smart_disk"
+            ? "APFS-aware sparse + multi-core compressed rollback snapshot (.odbimg). Reads the APFS Space Manager bitmap to skip unallocated free space completely and CRC32-verifies every chunk — typically 5x–15x smaller and faster than a full raw copy."
+            : mode === "raw_disk"
+              ? "Streams a complete uncompressed sector-by-sector snapshot (.img) of the entire physical drive."
+              : "Creates an exact sector-by-sector .img snapshot of the drive's FAT32 EFI System Partition in your Studio backups folder.",
       details: [
         `Source Drive: ${drive.device_path} (${drive.model}, ${fmtBytes(drive.size_bytes)})`,
         `Mode: ${
           mode === "user_data"
             ? "APFS User Data & Configs (read-only)"
-            : mode === "raw_disk"
-              ? "Full Disk Raw .img Snapshot (read-only, bit-for-bit rollback)"
-              : "Raw ESP .img snapshot (read-only)"
+            : mode === "smart_disk"
+              ? "Smart APFS Sparse + Compressed .odbimg Snapshot (1-click restorable)"
+              : mode === "raw_disk"
+                ? "Full Disk Uncompressed Raw .img Snapshot"
+                : "Raw ESP .img snapshot (read-only)"
         }`,
       ],
-      confirmLabel: mode === "raw_disk" ? "Start Full Disk Snapshot" : "Start Backup",
+      confirmLabel:
+        mode === "smart_disk"
+          ? "Start Smart Snapshot"
+          : mode === "raw_disk"
+            ? "Start Full Raw Snapshot"
+            : "Start Backup",
       onConfirm: async () => {
         setBusy(true);
         try {
@@ -587,12 +640,49 @@ export default function App() {
             destDir: null,
           });
           setLastMacBackup(sum);
-          setStatusLine(`Backup saved (${sum.files_copied} files, ${fmtBytes(sum.total_bytes)})`);
+          await refreshDiskSnapshots();
+          setStatusLine(`Backup saved (${fmtBytes(sum.total_bytes)}) -> ${sum.backup_path}`);
         } catch (e) {
           setStatusLine(`macOS backup error: ${String(e)}`);
           appendLog(String(e));
         } finally {
           setBusy(false);
+          setBackupProgress("");
+        }
+      },
+    });
+  }
+
+  function promptRestoreDiskSnapshot(snap: DiskSnapshotInfo, targetDev: string) {
+    requestConfirm({
+      severity: "danger",
+      title: `Restore Disk Snapshot onto ${targetDev}?`,
+      description:
+        "Writes every CRC32-verified block from this snapshot back onto the target physical drive, reverting EFI and macOS APFS to the exact point-in-time state when the snapshot was taken. Host system disks are unconditionally blocked.",
+      details: [
+        `Snapshot: ${snap.id} (${snap.format.toUpperCase()}, ${fmtBytes(snap.snapshot_size_bytes)} on disk -> ${fmtBytes(snap.disk_size_bytes)} drive)`,
+        `Target Drive: ${targetDev}`,
+        `File: ${snap.snapshot_path}`,
+      ],
+      requireTypedPhrase: "RESTORE",
+      confirmLabel: "Restore Disk Snapshot",
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          const res = await invoke<DiskRestoreSummary>("cmd_restore_disk_snapshot", {
+            devicePath: targetDev,
+            snapshotPath: snap.snapshot_path,
+          });
+          setStatusLine(
+            `Restored ${fmtBytes(res.bytes_written)} (${res.chunks_restored} chunks) onto ${res.device_path} in ${res.elapsed_secs.toFixed(1)}s`
+          );
+          await refreshDrives();
+        } catch (e) {
+          setStatusLine(`Disk restore error: ${String(e)}`);
+          appendLog(String(e));
+        } finally {
+          setBusy(false);
+          setBackupProgress("");
         }
       },
     });
@@ -603,6 +693,7 @@ export default function App() {
     if (page === "drives") {
       if (drives.length === 0) refreshDrives();
       refreshEspBackups();
+      refreshDiskSnapshots();
     }
     if (page === "builder" && drives.length === 0) refreshDrives();
   }, [page]);
@@ -1682,8 +1773,8 @@ export default function App() {
                           <button className="btn secondary sm" onClick={() => promptBackupMacos(d, "user_data")} disabled={busy}>
                             Backup macOS Data
                           </button>
-                          <button className="btn secondary sm" onClick={() => promptBackupMacos(d, "raw_disk")} disabled={busy}>
-                            Full Disk Snapshot (.img)
+                          <button className="btn sm" onClick={() => promptBackupMacos(d, "smart_disk")} disabled={busy}>
+                            Smart Disk Snapshot (.odbimg)
                           </button>
                         </>
                       )}
@@ -1692,16 +1783,84 @@ export default function App() {
                 ))}
               </div>
 
+              {backupProgress && (
+                <div className="alert-bar warn">
+                  <div>
+                    <strong>Disk Snapshot / Restore In Progress</strong>
+                    <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 3 }}>
+                      {backupProgress}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {lastMacBackup && (
                 <div className="alert-bar ok">
                   <div>
                     <strong>macOS Backup Saved ({lastMacBackup.mode})</strong>
                     <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 3 }}>
-                      {lastMacBackup.files_copied} files ({fmtBytes(lastMacBackup.total_bytes)}) → <code>{lastMacBackup.backup_path}</code>
+                      {lastMacBackup.files_copied} item(s) ({fmtBytes(lastMacBackup.total_bytes)}) → <code>{lastMacBackup.backup_path}</code>
                     </div>
+                    {lastMacBackup.notes && lastMacBackup.notes.length > 0 && (
+                      <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 3 }}>
+                        {lastMacBackup.notes.join(" · ")}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
+
+              <div className="card">
+                <div className="card-header">
+                  <h2>Saved Disk Rollback Snapshots (.odbimg / .img)</h2>
+                  <button className="btn secondary sm" onClick={refreshDiskSnapshots} disabled={busy}>
+                    Refresh Snapshots
+                  </button>
+                </div>
+                {diskSnapshots.length === 0 ? (
+                  <p className="subtitle" style={{ marginBottom: 0 }}>
+                    No disk snapshots saved yet. Click <strong>Smart Disk Snapshot (.odbimg)</strong> on a macOS drive above to create a fast, APFS-aware sparse + compressed rollback image (skips unallocated free space).
+                  </p>
+                ) : (
+                  diskSnapshots.map((s) => {
+                    const targetDev =
+                      s.device_path ||
+                      drives.find((d) => !d.is_system_disk && d.has_macos_partitions)?.device_path ||
+                      "";
+                    return (
+                      <div key={s.id} className="item-card" style={{ marginBottom: 8 }}>
+                        <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                          <div>
+                            <strong>{s.drive_model}</strong>{" "}
+                            <span className="pill mac">{s.format === "odbimg" ? "Smart .odbimg" : "Raw .img"}</span>
+                            {s.apfs_aware && <span className="pill ok">APFS-Aware Sparse</span>}
+                            <span className="pill">
+                              {fmtBytes(s.snapshot_size_bytes)} saved (from {fmtBytes(s.disk_size_bytes)})
+                            </span>
+                            {(s.skipped_free_bytes + s.skipped_zero_bytes) > 0 && (
+                              <span className="pill">
+                                {fmtBytes(s.skipped_free_bytes + s.skipped_zero_bytes)} skipped
+                              </span>
+                            )}
+                            <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 3 }}>
+                              <code>{s.snapshot_path}</code>
+                            </div>
+                          </div>
+                          {targetDev && (
+                            <button
+                              className="btn warn sm"
+                              disabled={busy}
+                              onClick={() => promptRestoreDiskSnapshot(s, targetDev)}
+                            >
+                              Restore to {targetDev}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
 
               <div className="card">
                 <div className="card-header">
