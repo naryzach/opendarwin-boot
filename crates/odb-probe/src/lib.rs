@@ -41,6 +41,14 @@ pub struct BoardInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsbPortInfo {
+    pub port_number: u32,
+    pub device_name: String,
+    pub device_class: String,
+    pub is_internal: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HardwareProfile {
     pub schema_version: String,
     pub hostname: String,
@@ -51,6 +59,8 @@ pub struct HardwareProfile {
     pub gpus: Vec<GpuDevice>,
     pub pci_devices: Vec<PciDevice>,
     pub acpi_tables_detected: Vec<String>,
+    #[serde(default)]
+    pub active_usb_ports: Vec<UsbPortInfo>,
 }
 
 fn parse_pci_token(id_str: &str, prefix: &str, len: usize) -> Option<String> {
@@ -257,6 +267,7 @@ fn probe_macos(hostname: String, has_avx2: bool, has_avx512: bool) -> Result<Har
         gpus,
         pci_devices,
         acpi_tables_detected: Vec::new(),
+        active_usb_ports: Vec::new(),
     })
 }
 
@@ -283,13 +294,27 @@ $gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object {
   }
 })
 $pci = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*' } | Select-Object Class,FriendlyName,InstanceId)
+$usb = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'USB\VID_*' } | ForEach-Object {
+  $parent = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Parent -ErrorAction SilentlyContinue).Data
+  if ($parent -like 'USB\ROOT_HUB*') {
+    $addr = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Address -ErrorAction SilentlyContinue).Data
+    if ($addr -and $addr -ge 1 -and $addr -le 30) {
+      [PSCustomObject]@{
+        Port = [int]$addr
+        Class = $_.Class
+        Name = $_.FriendlyName
+      }
+    }
+  }
+})
 @{
     cpu = $cpu
     board = $board
     bios = $bios
     gpus = $gpus
     pci = $pci
-} | ConvertTo-Json -Depth 4 -Compress
+    usb = $usb
+} | ConvertTo-Json -Depth 5 -Compress
 "#;
 
     let mut cmd = Command::new("powershell");
@@ -355,6 +380,32 @@ $pci = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*'
         }
     }
 
+    let mut active_usb_ports = Vec::new();
+    let mut seen_ports = std::collections::BTreeSet::new();
+    if let Some(arr) = raw.get("usb").and_then(|v| v.as_array()) {
+        for u in arr {
+            let port = u.get("Port").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            if port == 0 || !seen_ports.insert(port) {
+                continue;
+            }
+            let cls = u.get("Class").and_then(|v| v.as_str()).unwrap_or("USB").to_string();
+            let name = u.get("Name").and_then(|v| v.as_str()).unwrap_or("USB Device").to_string();
+            let lo = name.to_lowercase();
+            let is_internal = cls.eq_ignore_ascii_case("Bluetooth")
+                || lo.contains("bluetooth")
+                || lo.contains("rgb")
+                || lo.contains("aura")
+                || lo.contains("ite device");
+            active_usb_ports.push(UsbPortInfo {
+                port_number: port,
+                device_name: name,
+                device_class: cls,
+                is_internal,
+            });
+        }
+    }
+    active_usb_ports.sort_by_key(|p| p.port_number);
+
     let acpi_tables_detected = list_windows_acpi_tables();
 
     Ok(HardwareProfile {
@@ -367,6 +418,7 @@ $pci = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*'
         gpus,
         pci_devices,
         acpi_tables_detected,
+        active_usb_ports,
     })
 }
 
@@ -633,5 +685,6 @@ fn probe_linux(hostname: String, has_avx2: bool, has_avx512: bool) -> Result<Har
         gpus,
         pci_devices,
         acpi_tables_detected: acpi_tables,
+        active_usb_ports: Vec::new(),
     })
 }

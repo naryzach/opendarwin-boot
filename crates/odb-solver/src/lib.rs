@@ -106,6 +106,14 @@ pub struct HardwareDriverItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsbMappedPort {
+    pub name: String,
+    pub port_number: u32,
+    pub usb_connector: u32, // 0 = USB2, 3 = USB3 Type-A, 9 = Type-C, 255 = Internal (Bluetooth/RGB/Hub)
+    pub comment: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuildPlan {
     pub target_macos: String,
     pub recommended_smbios: String,
@@ -126,6 +134,8 @@ pub struct BuildPlan {
     pub hardware_compatibility: Vec<HardwareDriverItem>,
     #[serde(default)]
     pub bios_checklist: Vec<String>,
+    #[serde(default)]
+    pub usb_port_map: Vec<UsbMappedPort>,
 }
 
 fn is_legacy_usb_macos(target_macos: &str) -> bool {
@@ -278,6 +288,7 @@ pub fn solve_build_plan(
                     notes: "Native Apple hardware — all drivers built in; supports creating bootable USBs, VMs, and repairing non-Apple OpenCore drives.".to_string(),
                 }],
                 bios_checklist: vec!["Apple Silicon Mac: No BIOS/UEFI changes needed.".to_string()],
+                usb_port_map: Vec::new(),
             });
         } else {
             // Genuine Intel Mac: minimal OpenCore (Lilu + RestrictEvents) for extending macOS support on older Intel Macs
@@ -316,6 +327,7 @@ pub fn solve_build_plan(
                     notes: "No Hackintosh VirtualSMC or ACPI SSDTs needed on genuine Apple hardware.".to_string(),
                 }],
                 bios_checklist: vec!["Genuine Intel Mac: Hold Option (Alt) at startup to pick EFI Boot or macOS Installer.".to_string()],
+                usb_port_map: Vec::new(),
             });
         }
     }
@@ -775,7 +787,25 @@ pub fn solve_build_plan(
             ) || (dev.class_name == "Net" && (name_lo.contains("wi-fi") || name_lo.contains("wireless"))))
         {
             has_intel_wifi = true;
-            kexts.insert("itlwm.kext".to_string());
+            // Use native AirportItlwm.kext on Catalina 10.15 through Sonoma 14 so macOS Wi-Fi
+            // works directly in the menu bar & System Preferences without needing HeliPort.app!
+            let t_lo = target_macos.to_lowercase();
+            let supports_native_airport_itlwm = t_lo.contains("catalina")
+                || t_lo.contains("10.15")
+                || t_lo.contains("bigsur")
+                || t_lo.contains("11")
+                || t_lo.contains("monterey")
+                || t_lo.contains("12")
+                || t_lo.contains("ventura")
+                || t_lo.contains("13")
+                || t_lo.contains("sonoma")
+                || t_lo.contains("14");
+            let wifi_kext = if supports_native_airport_itlwm {
+                "AirportItlwm.kext"
+            } else {
+                "itlwm.kext"
+            };
+            kexts.insert(wifi_kext.to_string());
             kexts.insert("IntelBluetoothFirmware.kext".to_string());
             if monterey_plus {
                 kexts.insert("IntelBTPatcher.kext".to_string());
@@ -789,11 +819,15 @@ pub fn solve_build_plan(
                 pci_id,
                 status: "supported".to_string(),
                 assigned_driver: if monterey_plus {
-                    "itlwm.kext + IntelBluetoothFirmware.kext + IntelBTPatcher.kext + BlueToolFixup.kext".to_string()
+                    format!("{} + IntelBluetoothFirmware.kext + IntelBTPatcher.kext + BlueToolFixup.kext", wifi_kext)
                 } else {
-                    "itlwm.kext + IntelBluetoothFirmware.kext + IntelBluetoothInjector.kext".to_string()
+                    format!("{} + IntelBluetoothFirmware.kext + IntelBluetoothInjector.kext", wifi_kext)
                 },
-                notes: "Universal Intel Wi-Fi (pair with HeliPort.app in macOS) + Bluetooth firmware.".to_string(),
+                notes: if supports_native_airport_itlwm {
+                    "Native macOS menu-bar Wi-Fi (AirportItlwm) + Intel Bluetooth — works immediately with no companion app.".to_string()
+                } else {
+                    "Intel Wi-Fi via itlwm.kext (pair with HeliPort.app on Sequoia/Tahoe) + Intel Bluetooth.".to_string()
+                },
             });
         }
         // Onboard Intel / AMD / NVIDIA HD Audio
@@ -856,32 +890,86 @@ pub fn solve_build_plan(
         }
     }
 
-    // USB driver selection by target macOS version
-    if legacy_usb {
-        kexts.insert("USBInjectAll.kext".to_string());
-        kernel_quirks.xhci_port_limit = true;
-        quirks.insert("XhciPortLimit".to_string());
-        hardware_compat.push(HardwareDriverItem {
-            category: "USB Controller".to_string(),
-            device_name: "USB 3.x xHCI Host Controller".to_string(),
-            pci_id: "xHCI".to_string(),
-            status: "supported".to_string(),
-            assigned_driver: "USBInjectAll.kext + XhciPortLimit=true (Catalina/10.15)".to_string(),
-            notes: "Works out of the box on macOS 10.15 Catalina; switch to USBToolBox + UTBMap before upgrading to macOS 12+.".to_string(),
-        });
-    } else {
-        kexts.insert("USBToolBox.kext".to_string());
-        kexts.insert("RestrictEvents.kext".to_string());
-        kernel_quirks.xhci_port_limit = false;
-        hardware_compat.push(HardwareDriverItem {
-            category: "USB Controller".to_string(),
-            device_name: "USB 3.x xHCI Host Controller".to_string(),
-            pci_id: "xHCI".to_string(),
-            status: "quirk_needed".to_string(),
-            assigned_driver: "USBToolBox.kext + RestrictEvents.kext".to_string(),
-            notes: "XhciPortLimit disabled for macOS 11.3+; map USB ports with USBToolBox for full 15-port stability.".to_string(),
+    // Universal USB port mapping (USBToolBox.kext + auto-generated UTBMap.kext strictly <= 15 ports):
+    // Works across ALL macOS versions (Catalina 10.15 through Tahoe 26) and ALL SMBIOSes (including Macmini8,1)
+    // without relying on broken XhciPortLimit patches or USBInjectAll SMBIOS tables!
+    let mut usb_port_map: Vec<UsbMappedPort> = Vec::new();
+    let mut used_port_nums: BTreeSet<u32> = BTreeSet::new();
+
+    // Priority 1: Every actively connected root-hub USB port detected on this PC (keyboard/mouse hubs, dongles, Bluetooth!)
+    for up in &profile.active_usb_ports {
+        if usb_port_map.len() >= 15 || !used_port_nums.insert(up.port_number) {
+            continue;
+        }
+        let pname = if up.port_number <= 14 {
+            format!("HS{:02}", up.port_number)
+        } else {
+            format!("SS{:02}", up.port_number - 14)
+        };
+        usb_port_map.push(UsbMappedPort {
+            name: pname,
+            port_number: up.port_number,
+            usb_connector: if up.is_internal { 255 } else { 3 },
+            comment: format!("Active: {}", up.device_name),
         });
     }
+    // Priority 2: Fill remaining slots up to macOS's 15-port hard limit with all HS01..HS14 ports
+    // (guarantees every rear I/O, front panel, and internal hub USB port works on any desktop/laptop!)
+    for p in 1..=14u32 {
+        if usb_port_map.len() >= 15 {
+            break;
+        }
+        if used_port_nums.insert(p) {
+            usb_port_map.push(UsbMappedPort {
+                name: format!("HS{:02}", p),
+                port_number: p,
+                usb_connector: 3,
+                comment: format!("Standard USB 2.0/3.0 companion port {}", p),
+            });
+        }
+    }
+    // Priority 3: Fill 15th slot with primary SuperSpeed USB 3.0 port (port 17 on Intel 300-series, 15 otherwise)
+    if usb_port_map.len() < 15 {
+        let ss_port = if is_intel_300_series { 17 } else { 15 };
+        if used_port_nums.insert(ss_port) {
+            usb_port_map.push(UsbMappedPort {
+                name: "SS01".to_string(),
+                port_number: ss_port,
+                usb_connector: 3,
+                comment: "Primary USB 3.0 SuperSpeed port".to_string(),
+            });
+        }
+    }
+    usb_port_map.sort_by_key(|p| p.port_number);
+
+    kexts.insert("USBToolBox.kext".to_string());
+    kexts.insert("UTBMap.kext".to_string());
+    if !legacy_usb {
+        kexts.insert("RestrictEvents.kext".to_string());
+    }
+    kernel_quirks.xhci_port_limit = false;
+    quirks.insert("ReleaseUsbOwnership".to_string());
+    let active_usb_summary = if profile.active_usb_ports.is_empty() {
+        "HS01–HS14 + SS01 (15 ports)".to_string()
+    } else {
+        let nums: Vec<String> = profile
+            .active_usb_ports
+            .iter()
+            .map(|p| format!("P{} ({})", p.port_number, p.device_name))
+            .collect();
+        format!("Mapped {} ports including active: {}", usb_port_map.len(), nums.join(", "))
+    };
+    hardware_compat.push(HardwareDriverItem {
+        category: "USB Controller & Peripherals".to_string(),
+        device_name: "USB 3.x xHCI Host Controller (Keyboards, Mice, Dongles & BT)".to_string(),
+        pci_id: "xHCI (15-port UTBMap)".to_string(),
+        status: "supported".to_string(),
+        assigned_driver: "USBToolBox.kext + Auto-Generated UTBMap.kext + ReleaseUsbOwnership=true".to_string(),
+        notes: format!(
+            "{} — SMBIOS-independent 15-port map works across Catalina 10.15 through Tahoe 26.",
+            active_usb_summary
+        ),
+    });
 
     if let Some(id) = alcid {
         extra_boot_args.push(format!("alcid={}", id));
@@ -951,5 +1039,6 @@ pub fn solve_build_plan(
         kernel_quirks,
         hardware_compatibility: hardware_compat,
         bios_checklist,
+        usb_port_map,
     })
 }

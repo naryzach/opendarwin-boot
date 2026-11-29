@@ -866,6 +866,32 @@ export default function App() {
       setEditSmbios(esp.smbios_model ?? "");
       setEditSecureBoot(esp.secure_boot_model ?? "");
       setEditCsr(esp.csr_active_config_b64 ?? "");
+
+      // Auto-detect installed macOS version on APFS partition so Repair EFI defaults to the matching OS kext set
+      const macPart = drive.partitions.find((p) => p.is_macos);
+      if (macPart) {
+        try {
+          const br = await invoke<DriveBrowseResult>("cmd_browse_drive", {
+            devicePath: drive.device_path,
+            partitionNumber: macPart.partition_number,
+            volumeIndex: null,
+            path: "/",
+          });
+          const ver = br.apfs_container?.volumes.find((v) => v.detected_macos_version)?.detected_macos_version;
+          if (ver) {
+            if (ver.startsWith("10.15")) setRepairTargetMacos("catalina-10.15");
+            else if (ver.startsWith("11.")) setRepairTargetMacos("bigsur-11");
+            else if (ver.startsWith("12.")) setRepairTargetMacos("monterey-12.7");
+            else if (ver.startsWith("13.")) setRepairTargetMacos("ventura-13.6");
+            else if (ver.startsWith("14.")) setRepairTargetMacos("sonoma-14");
+            else if (ver.startsWith("15.")) setRepairTargetMacos("sequoia-15");
+            else if (ver.startsWith("26.")) setRepairTargetMacos("tahoe-26");
+            else if (ver.startsWith("27.")) setRepairTargetMacos("goldengate-27");
+          }
+        } catch {
+          // Non-fatal if unprivileged
+        }
+      }
     } catch (e) {
       appendLog(`ESP inspect error: ${String(e)}`);
     } finally {
@@ -1218,7 +1244,7 @@ export default function App() {
           <div className="brand-mark">OD</div>
           <div className="brand-text">
             <strong>OpenDarwinBoot</strong>
-            <span>Studio v0.4.2</span>
+            <span>Studio v0.4.3</span>
           </div>
         </div>
 

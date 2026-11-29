@@ -31,10 +31,39 @@ fn dortania_ssdt_url(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Verified GitHub release URLs for real OpenCore kext packages.
-fn kext_download_spec(kext_name: &str) -> Option<(&'static str, &'static str)> {
+/// Verified GitHub release URLs for real OpenCore kext packages (macOS-version-aware for AirportItlwm).
+fn kext_download_spec(kext_name: &str, target_macos: &str) -> Option<(&'static str, &'static str)> {
     // Returns (cache_zip_filename, url)
     match kext_name {
+        "AirportItlwm.kext" => {
+            let t = target_macos.to_lowercase();
+            if t.contains("catalina") || t.contains("10.15") {
+                Some((
+                    "AirportItlwm_v2.3.0_stable_Catalina.kext.zip",
+                    "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/AirportItlwm_v2.3.0_stable_Catalina.kext.zip",
+                ))
+            } else if t.contains("bigsur") || t.contains("11") {
+                Some((
+                    "AirportItlwm_v2.3.0_stable_BigSur.kext.zip",
+                    "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/AirportItlwm_v2.3.0_stable_BigSur.kext.zip",
+                ))
+            } else if t.contains("monterey") || t.contains("12") {
+                Some((
+                    "AirportItlwm_v2.3.0_stable_Monterey.kext.zip",
+                    "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/AirportItlwm_v2.3.0_stable_Monterey.kext.zip",
+                ))
+            } else if t.contains("ventura") || t.contains("13") {
+                Some((
+                    "AirportItlwm_v2.3.0_stable_Ventura.kext.zip",
+                    "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/AirportItlwm_v2.3.0_stable_Ventura.kext.zip",
+                ))
+            } else {
+                Some((
+                    "AirportItlwm_v2.3.0_stable_Sonoma14.4.kext.zip",
+                    "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/AirportItlwm_v2.3.0_stable_Sonoma14.4.kext.zip",
+                ))
+            }
+        }
         "Lilu.kext" => Some((
             "Lilu-1.7.0-RELEASE.zip",
             "https://github.com/acidanthera/Lilu/releases/download/1.7.0/Lilu-1.7.0-RELEASE.zip",
@@ -306,17 +335,131 @@ fn extract_kext_from_zip(zip_path: &Path, kext_name: &str, dest_kexts_dir: &Path
     Ok(extracted_files > 0)
 }
 
+fn b64_encode_u32_le(v: u32) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let b = v.to_le_bytes();
+    let mut out = String::with_capacity(8);
+    out.push(TABLE[(b[0] >> 2) as usize] as char);
+    out.push(TABLE[(((b[0] & 0x03) << 4) | (b[1] >> 4)) as usize] as char);
+    out.push(TABLE[(((b[1] & 0x0F) << 2) | (b[2] >> 6)) as usize] as char);
+    out.push(TABLE[(b[2] & 0x3F) as usize] as char);
+    out.push(TABLE[(b[3] >> 2) as usize] as char);
+    out.push(TABLE[((b[3] & 0x03) << 4) as usize] as char);
+    out.push('=');
+    out.push('=');
+    out
+}
+
+/// Generate a spec-compliant codeless `UTBMap.kext/Contents/Info.plist` for `USBToolBox.kext`
+/// mapping the exact live/standard USB ports (<= 15 ports) for this machine across all macOS versions.
+fn generate_utbmap_kext(plan: &BuildPlan, kexts_dir: &Path) -> Result<()> {
+    if plan.usb_port_map.is_empty() {
+        return Ok(());
+    }
+    let contents_dir = kexts_dir.join("UTBMap.kext").join("Contents");
+    std::fs::create_dir_all(&contents_dir)?;
+
+    let max_port = plan
+        .usb_port_map
+        .iter()
+        .map(|p| p.port_number)
+        .max()
+        .unwrap_or(15);
+    let port_count_b64 = b64_encode_u32_le(max_port);
+
+    let mut ports_xml = String::new();
+    for p in &plan.usb_port_map {
+        let port_b64 = b64_encode_u32_le(p.port_number);
+        let safe_comment = p.comment.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        ports_xml.push_str(&format!(
+            "\t\t\t\t\t<key>{name}</key>\n\t\t\t\t\t<dict>\n\t\t\t\t\t\t<key>Comment</key>\n\t\t\t\t\t\t<string>{comment}</string>\n\t\t\t\t\t\t<key>UsbConnector</key>\n\t\t\t\t\t\t<integer>{conn}</integer>\n\t\t\t\t\t\t<key>port</key>\n\t\t\t\t\t\t<data>{port_b64}</data>\n\t\t\t\t\t</dict>\n",
+            name = p.name,
+            comment = safe_comment,
+            conn = p.usb_connector,
+            port_b64 = port_b64,
+        ));
+    }
+
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>English</string>
+	<key>CFBundleGetInfoString</key>
+	<string>OpenDarwinBoot Auto-Generated USB Map</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.dhinakg.USBToolBox.map</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>UTBMap</string>
+	<key>CFBundlePackageType</key>
+	<string>KEXT</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.1</string>
+	<key>CFBundleSignature</key>
+	<string>????</string>
+	<key>CFBundleVersion</key>
+	<string>1.1</string>
+	<key>IOKitPersonalities</key>
+	<dict>
+		<key>XHC1</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>com.dhinakg.USBToolBox.kext</string>
+			<key>IOClass</key>
+			<string>USBToolBox</string>
+			<key>IOMatchCategory</key>
+			<string>USBToolBox</string>
+			<key>IOPCIClassMatch</key>
+			<string>0x0c030000&amp;0xffff0000</string>
+			<key>IOProviderClass</key>
+			<string>IOPCIDevice</string>
+			<key>IOProviderMergeProperties</key>
+			<dict>
+				<key>port-count</key>
+				<data>{port_count_b64}</data>
+				<key>ports</key>
+				<dict>
+{ports_xml}				</dict>
+			</dict>
+		</dict>
+	</dict>
+	<key>OSBundleLibraries</key>
+	<dict>
+		<key>com.dhinakg.USBToolBox.kext</key>
+		<string>1.0.0</string>
+	</dict>
+	<key>OSBundleRequired</key>
+	<string>Root</string>
+</dict>
+</plist>
+"#,
+        port_count_b64 = port_count_b64,
+        ports_xml = ports_xml,
+    );
+
+    std::fs::write(contents_dir.join("Info.plist"), plist)?;
+    Ok(())
+}
+
 /// Download (if not cached) and stage all required kexts into `kexts_dir`.
-fn ensure_and_stage_kexts(required_kexts: &[String], cache_dir: &Path, kexts_dir: &Path) -> Vec<String> {
+fn ensure_and_stage_kexts(
+    required_kexts: &[String],
+    target_macos: &str,
+    cache_dir: &Path,
+    kexts_dir: &Path,
+) -> Vec<String> {
     let kext_cache = cache_dir.join("kexts");
     let _ = std::fs::create_dir_all(&kext_cache);
     let mut staged = Vec::new();
     for kext in required_kexts {
-        if kexts_dir.join(kext).join("Contents/Info.plist").exists() {
-            staged.push(kext.clone());
-            continue;
+        if kext == "UTBMap.kext" {
+            continue; // Generated locally from live host USB port map
         }
-        let Some((zip_name, url)) = kext_download_spec(kext) else {
+        let Some((zip_name, url)) = kext_download_spec(kext, target_macos) else {
             continue;
         };
         let zip_path = kext_cache.join(zip_name);
@@ -413,7 +556,9 @@ pub fn generate_config_plist_xml(
         "BlueToolFixup.kext" => (4, k.clone()),
         "IntelBluetoothFirmware.kext" => (5, k.clone()),
         "IntelBTPatcher.kext" | "IntelBluetoothInjector.kext" => (6, k.clone()),
-        _ => (7, k.clone()),
+        "USBToolBox.kext" => (7, k.clone()),
+        "UTBMap.kext" => (8, k.clone()),
+        _ => (9, k.clone()),
     });
 
     let mut kext_add = String::new();
@@ -808,7 +953,7 @@ pub fn generate_config_plist_xml(
       <key>ForceOcWriteFlash</key><false/>
       <key>ForgeUefiSupport</key><false/>
       <key>IgnoreInvalidFlexRatio</key><false/>
-      <key>ReleaseUsbOwnership</key><false/>
+      <key>ReleaseUsbOwnership</key><true/>
       <key>ReloadOptionRoms</key><false/>
       <key>RequestBootVarRouting</key><true/>
       <key>ResizeGpuBars</key><integer>-1</integer>
@@ -875,6 +1020,12 @@ pub fn synthesize_efi_bundle(
     let drivers_dir = oc_dir.join("Drivers");
     let boot_dir = efi_root.join("BOOT");
 
+    // Clean stale ACPI SSDTs and Kexts from prior target OS builds before staging fresh bundles
+    for d in [&acpi_dir, &kexts_dir] {
+        if d.exists() {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
     for d in [&acpi_dir, &kexts_dir, &drivers_dir, &boot_dir] {
         std::fs::create_dir_all(d)?;
     }
@@ -950,9 +1101,14 @@ pub fn synthesize_efi_bundle(
             std::fs::copy(&hfs_cached, drivers_dir.join("HfsPlus.efi"))?;
             available_drivers.insert("HfsPlus.efi".to_string());
         }
-        // Download & stage all required kexts from verified release URLs
-        let _ = ensure_and_stage_kexts(&plan.required_kexts, cache, &kexts_dir);
+        // Download & stage all required kexts from verified release URLs (OS-matched for AirportItlwm)
+        let _ = ensure_and_stage_kexts(&plan.required_kexts, &plan.target_macos, cache, &kexts_dir);
         ocval_bin = cache_info.ocvalidate_path.map(PathBuf::from);
+    }
+
+    // Generate hardware-matched codeless UTBMap.kext if required by the plan
+    if plan.required_kexts.iter().any(|k| k == "UTBMap.kext") {
+        generate_utbmap_kext(plan, &kexts_dir)?;
     }
 
     // 3. Scan actual staged kexts & their real executable paths so config.plist never points to missing files
