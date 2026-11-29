@@ -3,7 +3,8 @@ pub mod backup;
 pub mod efi_manager;
 pub use apfs::{ApfsContainerListing, ApfsDirEntry, ApfsFilePreview, ApfsVolumeSummary};
 pub use backup::{
-    backup_esp_bootloader, backup_macos_drive, list_disk_snapshots, list_esp_backups,
+    backup_esp_bootloader, backup_macos_drive, delete_disk_snapshot, delete_esp_backup,
+    delete_macos_user_backup, list_disk_snapshots, list_esp_backups, list_macos_user_backups,
     restore_disk_snapshot, restore_esp_bootloader, DiskRestoreSummary, DiskSnapshotInfo,
     EspBackupInfo, MacBackupSummary,
 };

@@ -900,6 +900,66 @@ async fn cmd_restore_disk_snapshot(
 }
 
 #[tauri::command]
+async fn cmd_delete_esp_backup(app: AppHandle, backup_id: String) -> Result<u64, String> {
+    let backups_dir = default_workspace_root(&app).join("backups");
+    let id = backup_id.clone();
+    let freed = tauri::async_runtime::spawn_blocking(move || {
+        odb_flash::delete_esp_backup(&backups_dir, &id)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "odb-status",
+        format!("Deleted EFI backup '{}' (freed {} bytes)", backup_id, freed),
+    );
+    Ok(freed)
+}
+
+#[tauri::command]
+async fn cmd_delete_disk_snapshot(app: AppHandle, snapshot_path: String) -> Result<u64, String> {
+    let backups_dir = default_workspace_root(&app).join("backups");
+    let pb = PathBuf::from(&snapshot_path);
+    let freed = tauri::async_runtime::spawn_blocking(move || {
+        odb_flash::delete_disk_snapshot(&backups_dir, &pb)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "odb-status",
+        format!("Deleted disk snapshot {} (freed {} bytes)", snapshot_path, freed),
+    );
+    Ok(freed)
+}
+
+#[tauri::command]
+async fn cmd_list_macos_user_backups(app: AppHandle) -> Result<Vec<MacBackupSummary>, String> {
+    let backups_dir = default_workspace_root(&app).join("backups");
+    tauri::async_runtime::spawn_blocking(move || odb_flash::list_macos_user_backups(&backups_dir))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cmd_delete_macos_user_backup(app: AppHandle, backup_id: String) -> Result<u64, String> {
+    let backups_dir = default_workspace_root(&app).join("backups");
+    let id = backup_id.clone();
+    let freed = tauri::async_runtime::spawn_blocking(move || {
+        odb_flash::delete_macos_user_backup(&backups_dir, &id)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "odb-status",
+        format!("Deleted macOS user backup '{}' (freed {} bytes)", backup_id, freed),
+    );
+    Ok(freed)
+}
+
+#[tauri::command]
 async fn cmd_detect_native_vm_runtime(app: AppHandle) -> Result<NativeVmRuntime, String> {
     let ws = default_workspace_root(&app);
     tauri::async_runtime::spawn_blocking(move || odb_vm::detect_native_qemu_runtime(&ws))
@@ -1336,9 +1396,13 @@ pub fn run() {
             cmd_backup_esp,
             cmd_list_esp_backups,
             cmd_restore_esp,
+            cmd_delete_esp_backup,
             cmd_backup_macos,
             cmd_list_disk_snapshots,
             cmd_restore_disk_snapshot,
+            cmd_delete_disk_snapshot,
+            cmd_list_macos_user_backups,
+            cmd_delete_macos_user_backup,
             cmd_install_efi_to_esp,
             cmd_build_image,
             cmd_flash_usb,

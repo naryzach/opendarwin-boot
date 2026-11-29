@@ -73,6 +73,8 @@ interface EspBackupInfo {
   total_bytes: number;
   backup_dir: string;
   top_level_efi_dirs: string[];
+  smbios_model?: string | null;
+  kext_count?: number | null;
 }
 
 interface MacBackupSummary {
@@ -313,6 +315,11 @@ interface DiskSnapshotInfo {
   saved_chunks: number;
   apfs_aware: boolean;
   macos_summary?: string | null;
+  macos_version?: string | null;
+  macos_build?: string | null;
+  volume_names?: string[];
+  bootloader_kind?: string | null;
+  smbios_model?: string | null;
   snapshot_path: string;
   notes: string[];
 }
@@ -363,12 +370,35 @@ function fmtBytes(n: number | null | undefined): string {
   return `${(n / 1024 ** 3).toFixed(2)} GB`;
 }
 
+function fmtEpoch(epochSecs: number | null | undefined): string {
+  if (!epochSecs || epochSecs <= 0) return "Unknown date";
+  try {
+    return new Date(epochSecs * 1000).toLocaleString();
+  } catch {
+    return String(epochSecs);
+  }
+}
+
+function formatMacosBadge(ver?: string | null, build?: string | null): string | null {
+  if (!ver) return null;
+  let name = "";
+  if (ver.startsWith("10.15")) name = "Catalina ";
+  else if (ver.startsWith("11.")) name = "Big Sur ";
+  else if (ver.startsWith("12.")) name = "Monterey ";
+  else if (ver.startsWith("13.")) name = "Ventura ";
+  else if (ver.startsWith("14.")) name = "Sonoma ";
+  else if (ver.startsWith("15.")) name = "Sequoia ";
+  else if (ver.startsWith("26.")) name = "Tahoe ";
+  else if (ver.startsWith("27.")) name = "Golden Gate ";
+  return `macOS ${name}${ver}${build ? ` (${build})` : ""}`;
+}
+
 export default function App() {
   const [page, setPage] = useState<NavPage>("overview");
   const [busy, setBusy] = useState(false);
   const [statusLine, setStatusLine] = useState("Ready");
   const [cliExpanded, setCliExpanded] = useState(false);
-  const [logs, setLogs] = useState<string[]>(["[init] OpenDarwinBoot Studio v0.4.0 ready."]);
+  const [logs, setLogs] = useState<string[]>(["[init] OpenDarwinBoot Studio v0.5.2 ready."]);
   const [flashPct, setFlashPct] = useState<number | null>(null);
 
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
@@ -376,6 +406,7 @@ export default function App() {
   const [plan, setPlan] = useState<BuildPlan | null>(null);
   const [espBackups, setEspBackups] = useState<EspBackupInfo[]>([]);
   const [diskSnapshots, setDiskSnapshots] = useState<DiskSnapshotInfo[]>([]);
+  const [userBackups, setUserBackups] = useState<MacBackupSummary[]>([]);
   const [backupProgress, setBackupProgress] = useState<string>("");
   const [lastMacBackup, setLastMacBackup] = useState<MacBackupSummary | null>(null);
 
@@ -551,6 +582,15 @@ export default function App() {
     }
   }
 
+  async function refreshUserBackups() {
+    try {
+      const list = await invoke<MacBackupSummary[]>("cmd_list_macos_user_backups");
+      setUserBackups(list);
+    } catch {
+      // ignore
+    }
+  }
+
   async function runBackupEsp(drive: TargetDriveInfo) {
     setBusy(true);
     try {
@@ -641,6 +681,7 @@ export default function App() {
           });
           setLastMacBackup(sum);
           await refreshDiskSnapshots();
+          await refreshUserBackups();
           setStatusLine(`Backup saved (${fmtBytes(sum.total_bytes)}) -> ${sum.backup_path}`);
         } catch (e) {
           setStatusLine(`macOS backup error: ${String(e)}`);
@@ -688,12 +729,110 @@ export default function App() {
     });
   }
 
+  function promptDeleteDiskSnapshot(snap: DiskSnapshotInfo) {
+    const osBadge = formatMacosBadge(snap.macos_version, snap.macos_build) || snap.macos_summary || "Unknown macOS";
+    requestConfirm({
+      severity: "danger",
+      title: `Delete Disk Snapshot (${fmtBytes(snap.snapshot_size_bytes)})?`,
+      description:
+        "Permanently removes this disk rollback snapshot file and its metadata manifest from your Studio backups folder. This cannot be undone.",
+      details: [
+        `Snapshot ID: ${snap.id}`,
+        `Drive / OS: ${snap.drive_model} · ${osBadge}`,
+        `Created: ${fmtEpoch(snap.created_at_epoch)}`,
+        `Space to free: ${fmtBytes(snap.snapshot_size_bytes)}`,
+        `File: ${snap.snapshot_path}`,
+      ],
+      confirmLabel: "Delete Snapshot",
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          const freed = await invoke<number>("cmd_delete_disk_snapshot", {
+            snapshotPath: snap.snapshot_path,
+          });
+          await refreshDiskSnapshots();
+          setStatusLine(`Deleted snapshot ${snap.id} (freed ${fmtBytes(freed)})`);
+        } catch (e) {
+          setStatusLine(`Delete snapshot error: ${String(e)}`);
+          appendLog(String(e));
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  }
+
+  function promptDeleteEspBackup(backup: EspBackupInfo) {
+    requestConfirm({
+      severity: "danger",
+      title: `Delete ${backup.bootloader_kind} Bootloader Backup?`,
+      description:
+        "Permanently removes this saved EFI bootloader backup folder from your Studio backups directory. This cannot be undone.",
+      details: [
+        `Backup ID: ${backup.id}`,
+        `Drive / Bootloader: ${backup.drive_model} · ${backup.bootloader_kind}${backup.smbios_model ? ` (${backup.smbios_model})` : ""}`,
+        `Created: ${fmtEpoch(backup.created_at_epoch)}`,
+        `Contents: ${backup.file_count} files (${fmtBytes(backup.total_bytes)})`,
+        `Folder: ${backup.backup_dir}`,
+      ],
+      confirmLabel: "Delete Bootloader Backup",
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          const freed = await invoke<number>("cmd_delete_esp_backup", {
+            backupId: backup.id,
+          });
+          await refreshEspBackups();
+          setStatusLine(`Deleted EFI backup ${backup.id} (freed ${fmtBytes(freed)})`);
+        } catch (e) {
+          setStatusLine(`Delete EFI backup error: ${String(e)}`);
+          appendLog(String(e));
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  }
+
+  function promptDeleteUserBackup(bkp: MacBackupSummary) {
+    requestConfirm({
+      severity: "danger",
+      title: `Delete macOS User Data Backup (${fmtBytes(bkp.total_bytes)})?`,
+      description:
+        "Permanently deletes this exported macOS user-data backup folder from your Studio backups directory. This cannot be undone.",
+      details: [
+        `Backup ID: ${bkp.id}`,
+        `Source Drive: ${bkp.drive_model} (${bkp.device_path})`,
+        `Created: ${fmtEpoch(bkp.created_at_epoch)}`,
+        `Contents: ${bkp.files_copied} files (${fmtBytes(bkp.total_bytes)})`,
+        `Folder: ${bkp.backup_path}`,
+      ],
+      confirmLabel: "Delete User Backup",
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          const freed = await invoke<number>("cmd_delete_macos_user_backup", {
+            backupId: bkp.id,
+          });
+          await refreshUserBackups();
+          setStatusLine(`Deleted user backup ${bkp.id} (freed ${fmtBytes(freed)})`);
+        } catch (e) {
+          setStatusLine(`Delete user backup error: ${String(e)}`);
+          appendLog(String(e));
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  }
+
   useEffect(() => {
     if (page === "vms") refreshVms();
     if (page === "drives") {
       if (drives.length === 0) refreshDrives();
       refreshEspBackups();
       refreshDiskSnapshots();
+      refreshUserBackups();
     }
     if (page === "builder" && drives.length === 0) refreshDrives();
   }, [page]);
@@ -1827,34 +1966,64 @@ export default function App() {
                       s.device_path ||
                       drives.find((d) => !d.is_system_disk && d.has_macos_partitions)?.device_path ||
                       "";
+                    const osBadge =
+                      formatMacosBadge(s.macos_version, s.macos_build) || s.macos_summary || null;
+                    const metaParts: string[] = [];
+                    metaParts.push(`Saved ${fmtEpoch(s.created_at_epoch)}`);
+                    if (s.bootloader_kind) metaParts.push(`Bootloader: ${s.bootloader_kind}`);
+                    if (s.smbios_model) metaParts.push(`SMBIOS: ${s.smbios_model}`);
+                    if (s.volume_names && s.volume_names.length > 0) {
+                      metaParts.push(`Volumes: ${s.volume_names.join(", ")}`);
+                    }
+                    if (s.saved_chunks > 0) metaParts.push(`${s.saved_chunks.toLocaleString()} CRC32 chunks`);
                     return (
                       <div key={s.id} className="item-card" style={{ marginBottom: 8 }}>
-                        <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-                          <div>
-                            <strong>{s.drive_model}</strong>{" "}
-                            <span className="pill mac">{s.format === "odbimg" ? "Smart .odbimg" : "Raw .img"}</span>
-                            {s.apfs_aware && <span className="pill ok">APFS-Aware Sparse</span>}
-                            <span className="pill">
-                              {fmtBytes(s.snapshot_size_bytes)} saved (from {fmtBytes(s.disk_size_bytes)})
-                            </span>
-                            {(s.skipped_free_bytes + s.skipped_zero_bytes) > 0 && (
+                        <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                          <div style={{ flex: 1, minWidth: 260 }}>
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                              <strong>{s.drive_model}</strong>
+                              {osBadge && <span className="pill ok">{osBadge}</span>}
+                              <span className="pill mac">{s.format === "odbimg" ? "Smart .odbimg" : "Raw .img"}</span>
+                              {s.apfs_aware && <span className="pill ok">APFS-Aware Sparse</span>}
                               <span className="pill">
-                                {fmtBytes(s.skipped_free_bytes + s.skipped_zero_bytes)} skipped
+                                {fmtBytes(s.snapshot_size_bytes)} saved (from {fmtBytes(s.disk_size_bytes)})
                               </span>
+                              {(s.skipped_free_bytes + s.skipped_zero_bytes) > 0 && (
+                                <span className="pill">
+                                  {fmtBytes(s.skipped_free_bytes + s.skipped_zero_bytes)} skipped
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
+                              {metaParts.join(" · ")}
+                            </div>
+                            {s.notes && s.notes.length > 0 && (
+                              <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>
+                                {s.notes.join(" · ")}
+                              </div>
                             )}
                             <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 3 }}>
                               <code>{s.snapshot_path}</code>
                             </div>
                           </div>
-                          {targetDev && (
+                          <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                            {targetDev && (
+                              <button
+                                className="btn warn sm"
+                                disabled={busy}
+                                onClick={() => promptRestoreDiskSnapshot(s, targetDev)}
+                              >
+                                Restore to {targetDev}
+                              </button>
+                            )}
                             <button
-                              className="btn warn sm"
+                              className="btn danger sm"
                               disabled={busy}
-                              onClick={() => promptRestoreDiskSnapshot(s, targetDev)}
+                              onClick={() => promptDeleteDiskSnapshot(s)}
                             >
-                              Restore to {targetDev}
+                              Delete
                             </button>
-                          )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -1876,27 +2045,82 @@ export default function App() {
                 ) : (
                   espBackups.map((b) => (
                     <div key={b.id} className="item-card" style={{ marginBottom: 8 }}>
-                      <div className="row" style={{ justifyContent: "space-between" }}>
-                        <div>
-                          <strong>{b.drive_model}</strong>{" "}
-                          <span className="pill mac">{b.bootloader_kind}</span>
-                          <span className="pill">{b.file_count} files · {fmtBytes(b.total_bytes)}</span>
+                      <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                        <div style={{ flex: 1, minWidth: 260 }}>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                            <strong>{b.drive_model}</strong>
+                            <span className="pill mac">{b.bootloader_kind}</span>
+                            {b.smbios_model && <span className="pill ok">{b.smbios_model}</span>}
+                            {b.kext_count != null && <span className="pill">{b.kext_count} kexts</span>}
+                            <span className="pill">{b.file_count} files · {fmtBytes(b.total_bytes)}</span>
+                          </div>
+                          <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
+                            Saved {fmtEpoch(b.created_at_epoch)} · Partition {b.esp_partition_number}
+                            {b.top_level_efi_dirs.length > 0 ? ` · EFI/${b.top_level_efi_dirs.join(", EFI/")}` : ""}
+                          </div>
                           <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 3 }}>
                             <code>{b.backup_dir}</code>
                           </div>
                         </div>
-                        <button
-                          className="btn warn sm"
-                          disabled={busy}
-                          onClick={() => promptRestoreEsp(b, b.device_path)}
-                        >
-                          Restore to {b.device_path}
-                        </button>
+                        <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                          <button
+                            className="btn warn sm"
+                            disabled={busy}
+                            onClick={() => promptRestoreEsp(b, b.device_path)}
+                          >
+                            Restore to {b.device_path}
+                          </button>
+                          <button
+                            className="btn danger sm"
+                            disabled={busy}
+                            onClick={() => promptDeleteEspBackup(b)}
+                          >
+                            Delete
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))
                 )}
               </div>
+
+              {userBackups.length > 0 && (
+                <div className="card">
+                  <div className="card-header">
+                    <h2>Saved macOS User Data Backups</h2>
+                    <button className="btn secondary sm" onClick={refreshUserBackups} disabled={busy}>
+                      Refresh
+                    </button>
+                  </div>
+                  {userBackups.map((u) => (
+                    <div key={u.id} className="item-card" style={{ marginBottom: 8 }}>
+                      <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                        <div style={{ flex: 1, minWidth: 260 }}>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                            <strong>{u.drive_model}</strong>
+                            <span className="pill mac">User Data</span>
+                            <span className="pill">{u.files_copied.toLocaleString()} files · {fmtBytes(u.total_bytes)}</span>
+                          </div>
+                          <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
+                            Saved {fmtEpoch(u.created_at_epoch)}
+                            {u.notes && u.notes.length > 0 ? ` · ${u.notes.join(" · ")}` : ""}
+                          </div>
+                          <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 3 }}>
+                            <code>{u.backup_path}</code>
+                          </div>
+                        </div>
+                        <button
+                          className="btn danger sm"
+                          disabled={busy}
+                          onClick={() => promptDeleteUserBackup(u)}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               <div className="card">
                 <h3>Browse a Local Disk Image (.img / VM Disk)</h3>

@@ -32,6 +32,10 @@ pub struct EspBackupInfo {
     pub total_bytes: u64,
     pub backup_dir: String,
     pub top_level_efi_dirs: Vec<String>,
+    #[serde(default)]
+    pub smbios_model: Option<String>,
+    #[serde(default)]
+    pub kext_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +67,16 @@ pub struct DiskSnapshotInfo {
     pub saved_chunks: u64,
     pub apfs_aware: bool,
     pub macos_summary: Option<String>,
+    #[serde(default)]
+    pub macos_version: Option<String>,
+    #[serde(default)]
+    pub macos_build: Option<String>,
+    #[serde(default)]
+    pub volume_names: Vec<String>,
+    #[serde(default)]
+    pub bootloader_kind: Option<String>,
+    #[serde(default)]
+    pub smbios_model: Option<String>,
     pub snapshot_path: String,
     pub notes: Vec<String>,
 }
@@ -234,6 +248,7 @@ pub fn backup_esp_bootloader(device_path: &str, backup_root: &Path) -> Result<Es
     }
 
     top_efi_dirs.sort();
+    let (smbios_model, kext_count) = inspect_local_efi_files_meta(&files_dir);
     let info = EspBackupInfo {
         id,
         created_at_epoch: ts,
@@ -245,9 +260,45 @@ pub fn backup_esp_bootloader(device_path: &str, backup_root: &Path) -> Result<Es
         total_bytes,
         backup_dir: bkp_dir.display().to_string(),
         top_level_efi_dirs: top_efi_dirs,
+        smbios_model,
+        kext_count,
     };
     std::fs::write(bkp_dir.join("manifest.json"), serde_json::to_string_pretty(&info)?)?;
     Ok(info)
+}
+
+fn extract_plist_string_val(xml: &str, key: &str) -> Option<String> {
+    let needle = format!("<key>{}</key>", key);
+    let idx = xml.find(&needle)?;
+    let rest = &xml[idx + needle.len()..];
+    let s1 = rest.find("<string>")?;
+    let s2 = rest[s1 + 8..].find("</string>")?;
+    let val = rest[s1 + 8..s1 + 8 + s2].trim();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val.to_string())
+    }
+}
+
+fn inspect_local_efi_files_meta(files_dir: &Path) -> (Option<String>, Option<usize>) {
+    let oc_plist = files_dir.join("EFI").join("OC").join("config.plist");
+    let clover_plist = files_dir.join("EFI").join("CLOVER").join("config.plist");
+    let smbios = std::fs::read_to_string(&oc_plist)
+        .ok()
+        .and_then(|xml| extract_plist_string_val(&xml, "SystemProductName"))
+        .or_else(|| {
+            std::fs::read_to_string(&clover_plist)
+                .ok()
+                .and_then(|xml| extract_plist_string_val(&xml, "ProductName"))
+        });
+    let oc_kexts_dir = files_dir.join("EFI").join("OC").join("Kexts");
+    let kext_count = std::fs::read_dir(&oc_kexts_dir).ok().map(|rd| {
+        rd.flatten()
+            .filter(|e| e.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".kext"))
+            .count()
+    });
+    (smbios, kext_count)
 }
 
 /// List all saved EFI bootloader backups in `<backup_root>/efi/`, newest first.
@@ -265,7 +316,12 @@ pub fn list_esp_backups(backup_root: &Path) -> Result<Vec<EspBackupInfo>> {
         let manifest = ent.path().join("manifest.json");
         if manifest.is_file() {
             if let Ok(text) = std::fs::read_to_string(&manifest) {
-                if let Ok(info) = serde_json::from_str::<EspBackupInfo>(&text) {
+                if let Ok(mut info) = serde_json::from_str::<EspBackupInfo>(&text) {
+                    if info.smbios_model.is_none() && info.kext_count.is_none() {
+                        let (sm, kc) = inspect_local_efi_files_meta(&ent.path().join("files"));
+                        info.smbios_model = sm;
+                        info.kext_count = kc;
+                    }
                     out.push(info);
                 }
             }
@@ -423,20 +479,36 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
             let out_path = out_dir.join(format!("{}.odbimg", id));
             let manifest_path = out_dir.join(format!("{}.json", id));
 
-            // Attempt APFS Space Manager bitmap scan so we completely skip unallocated free space
+            // Attempt APFS Space Manager bitmap scan + OS/volume metadata capture
             let mut apfs_aware = false;
             let mut notes: Vec<String> = Vec::new();
             let mut read_ranges: Vec<(u64, u64)> = Vec::new();
+            let mut macos_version: Option<String> = None;
+            let mut macos_build: Option<String> = None;
+            let mut volume_names: Vec<String> = Vec::new();
 
             if let Some(apfs_part) = drive
                 .partitions
                 .iter()
                 .find(|p| p.is_macos && p.filesystem_kind.to_ascii_lowercase().contains("apfs"))
             {
-                on_progress("Scanning APFS Space Manager allocation bitmap to skip free space...");
+                on_progress("Scanning APFS Space Manager allocation bitmap & macOS version...");
                 if let Ok(scan_f) = OpenOptions::new().read(true).open(&drive.device_path) {
                     let aligned = SectorAlignedReader::new(scan_f, Some(drive.size_bytes));
                     if let Ok(mut apfs) = ApfsReader::open(aligned, apfs_part.offset_bytes) {
+                        if let Ok(listing) = apfs.list_volumes() {
+                            for v in &listing.volumes {
+                                if !v.name.is_empty()
+                                    && !matches!(v.role.as_str(), "Preboot" | "Recovery" | "VM")
+                                {
+                                    volume_names.push(v.name.clone());
+                                }
+                                if macos_version.is_none() && v.detected_macos_version.is_some() {
+                                    macos_version = v.detected_macos_version.clone();
+                                    macos_build = v.detected_macos_build.clone();
+                                }
+                            }
+                        }
                         match apfs.read_allocated_byte_ranges(64 * 1024) {
                             Ok(plan) => {
                                 apfs_aware = true;
@@ -511,6 +583,15 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
                 stats.elapsed_secs
             ));
 
+            let (bootloader_kind, smbios_model) =
+                match crate::inspect_esp_filesystem(&drive.device_path) {
+                    Ok(esp_cfg) => (
+                        Some(classify_bootloader(&esp_cfg.top_level_efi_dirs)),
+                        esp_cfg.smbios_model,
+                    ),
+                    Err(_) => (None, None),
+                };
+
             let snap_info = DiskSnapshotInfo {
                 id: id.clone(),
                 created_at_epoch: ts,
@@ -525,6 +606,11 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
                 saved_chunks: stats.saved_chunks,
                 apfs_aware,
                 macos_summary: drive.macos_summary.clone(),
+                macos_version,
+                macos_build,
+                volume_names,
+                bootloader_kind,
+                smbios_model,
                 snapshot_path: out_path.display().to_string(),
                 notes: notes.clone(),
             };
@@ -1136,6 +1222,128 @@ fn restore_odbimg_to_stream<R: Read, W: Write + Seek, F: FnMut(&str)>(
     Ok((chunks_restored, bytes_written))
 }
 
+/// Fast read-only GPT + APFS + ESP metadata probe for legacy uncompressed `.img` snapshots.
+fn probe_raw_img_metadata(
+    img_path: &Path,
+) -> (Option<String>, Option<String>, Vec<String>, Option<String>, Option<String>) {
+    let mut macos_version: Option<String> = None;
+    let mut macos_build: Option<String> = None;
+    let mut volume_names: Vec<String> = Vec::new();
+    let mut bootloader_kind: Option<String> = None;
+    let mut smbios_model: Option<String> = None;
+
+    let mut f = match File::open(img_path) {
+        Ok(f) => f,
+        Err(_) => return (None, None, Vec::new(), None, None),
+    };
+    let file_len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if file_len < 34 * 512 {
+        return (None, None, Vec::new(), None, None);
+    }
+
+    // Read GPT header at LBA 1 (offset 512)
+    let mut gpt_hdr = [0u8; 512];
+    if f.seek(SeekFrom::Start(512)).is_err() || f.read_exact(&mut gpt_hdr).is_err() {
+        return (None, None, Vec::new(), None, None);
+    }
+    if &gpt_hdr[0..8] != b"EFI PART" {
+        return (None, None, Vec::new(), None, None);
+    }
+    let part_lba = u64::from_le_bytes(gpt_hdr[72..80].try_into().unwrap_or([0; 8]));
+    let num_parts = u32::from_le_bytes(gpt_hdr[80..84].try_into().unwrap_or([0; 4])).min(128) as usize;
+    let entry_size = u32::from_le_bytes(gpt_hdr[84..88].try_into().unwrap_or([0; 4])) as usize;
+    if entry_size < 128 || entry_size > 1024 {
+        return (None, None, Vec::new(), None, None);
+    }
+
+    let mut table = vec![0u8; num_parts * entry_size];
+    if f.seek(SeekFrom::Start(part_lba.saturating_mul(512))).is_err()
+        || f.read_exact(&mut table).is_err()
+    {
+        return (None, None, Vec::new(), None, None);
+    }
+
+    // GPT type GUIDs (mixed-endian on disk)
+    const GUID_ESP: [u8; 16] = [
+        0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
+    ];
+    const GUID_APFS: [u8; 16] = [
+        0xEF, 0x57, 0x34, 0x7C, 0x00, 0x00, 0xAA, 0x11, 0xAA, 0x11, 0x00, 0x30, 0x65, 0x43, 0xEC, 0xAC,
+    ];
+
+    let mut esp_bounds: Option<(u64, u64)> = None;
+    let mut apfs_off: Option<u64> = None;
+
+    for i in 0..num_parts {
+        let e = &table[i * entry_size..(i + 1) * entry_size];
+        let guid = &e[0..16];
+        let first_lba = u64::from_le_bytes(e[32..40].try_into().unwrap_or([0; 8]));
+        let last_lba = u64::from_le_bytes(e[40..48].try_into().unwrap_or([0; 8]));
+        if first_lba == 0 || last_lba < first_lba {
+            continue;
+        }
+        let off = first_lba.saturating_mul(512);
+        let len = (last_lba - first_lba + 1).saturating_mul(512);
+        if guid == GUID_ESP && esp_bounds.is_none() {
+            esp_bounds = Some((off, len));
+        } else if guid == GUID_APFS && apfs_off.is_none() {
+            apfs_off = Some(off);
+        }
+    }
+
+    if let Some((esp_off, esp_len)) = esp_bounds {
+        if let Ok(ef) = File::open(img_path) {
+            if let Ok(slice) = StreamSlice::new(ef, esp_off, (esp_off + esp_len).min(file_len)) {
+                if let Ok(fs) = FileSystem::new(slice, FsOptions::new()) {
+                    let root = fs.root_dir();
+                    if let Ok(efi) = root.open_dir("EFI") {
+                        let mut dirs = Vec::new();
+                        for ent in efi.iter().flatten() {
+                            let n = ent.file_name();
+                            if n != "." && n != ".." {
+                                dirs.push(n);
+                            }
+                        }
+                        if !dirs.is_empty() {
+                            bootloader_kind = Some(classify_bootloader(&dirs));
+                        }
+                        if let Ok(oc) = efi.open_dir("OC") {
+                            if let Ok(mut cfg) = oc.open_file("config.plist") {
+                                let mut xml = String::new();
+                                if cfg.read_to_string(&mut xml).is_ok() {
+                                    smbios_model = extract_plist_string_val(&xml, "SystemProductName");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(off) = apfs_off {
+        if let Ok(af) = File::open(img_path) {
+            if let Ok(mut apfs) = ApfsReader::open(af, off) {
+                if let Ok(listing) = apfs.list_volumes() {
+                    for v in &listing.volumes {
+                        if !v.name.is_empty()
+                            && !matches!(v.role.as_str(), "Preboot" | "Recovery" | "VM")
+                        {
+                            volume_names.push(v.name.clone());
+                        }
+                        if macos_version.is_none() && v.detected_macos_version.is_some() {
+                            macos_version = v.detected_macos_version.clone();
+                            macos_build = v.detected_macos_build.clone();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (macos_version, macos_build, volume_names, bootloader_kind, smbios_model)
+}
+
 /// Lists all saved disk snapshots (`.odbimg` smart snapshots and legacy `.img` raw snapshots)
 /// inside `<backup_root>/macos/`, newest first.
 pub fn list_disk_snapshots(backup_root: &Path) -> Result<Vec<DiskSnapshotInfo>> {
@@ -1191,11 +1399,13 @@ pub fn list_disk_snapshots(backup_root: &Path) -> Result<Vec<DiskSnapshotInfo>> 
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            out.push(DiskSnapshotInfo {
+            let (macos_version, macos_build, volume_names, bootloader_kind, smbios_model) =
+                probe_raw_img_metadata(&p);
+            let info = DiskSnapshotInfo {
                 id: stem.clone(),
                 created_at_epoch: modified,
                 device_path: String::new(),
-                drive_model: stem,
+                drive_model: stem.clone(),
                 format: "raw_img".to_string(),
                 disk_size_bytes: sz,
                 snapshot_size_bytes: sz,
@@ -1204,15 +1414,146 @@ pub fn list_disk_snapshots(backup_root: &Path) -> Result<Vec<DiskSnapshotInfo>> 
                 skipped_zero_bytes: 0,
                 saved_chunks: 0,
                 apfs_aware: false,
-                macos_summary: None,
+                macos_summary: macos_version.as_ref().map(|v| format!("macOS {}", v)),
+                macos_version,
+                macos_build,
+                volume_names,
+                bootloader_kind,
+                smbios_model,
                 snapshot_path: disp,
                 notes: vec!["Legacy uncompressed raw .img disk snapshot.".to_string()],
-            });
+            };
+            // Cache probed metadata in a companion .json manifest so future refreshes are instant
+            let manifest_path = macos_dir.join(format!("{}.json", stem));
+            if !manifest_path.exists() {
+                if let Ok(json) = serde_json::to_string_pretty(&info) {
+                    let _ = std::fs::write(&manifest_path, json);
+                }
+            }
+            out.push(info);
         }
     }
 
     out.sort_by(|a, b| b.created_at_epoch.cmp(&a.created_at_epoch));
     Ok(out)
+}
+
+/// Lists all saved macOS user-data folder backups (`<backup_root>/macos/<id>/backup-manifest.json`), newest first.
+pub fn list_macos_user_backups(backup_root: &Path) -> Result<Vec<MacBackupSummary>> {
+    let macos_dir = backup_root.join("macos");
+    if !macos_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for ent in std::fs::read_dir(&macos_dir)? {
+        let ent = match ent {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let p = ent.path();
+        if p.is_dir() {
+            let manifest = p.join("backup-manifest.json");
+            if manifest.is_file() {
+                if let Ok(text) = std::fs::read_to_string(&manifest) {
+                    if let Ok(info) = serde_json::from_str::<MacBackupSummary>(&text) {
+                        out.push(info);
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| b.created_at_epoch.cmp(&a.created_at_epoch));
+    Ok(out)
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(rd) = std::fs::read_dir(path) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                total = total.saturating_add(dir_size_bytes(&p));
+            } else if let Ok(m) = ent.metadata() {
+                total = total.saturating_add(m.len());
+            }
+        }
+    }
+    total
+}
+
+fn validate_backup_id(id: &str) -> Result<()> {
+    if id.is_empty()
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains("..")
+        || id == "."
+    {
+        bail!("Invalid backup identifier '{}'", id);
+    }
+    Ok(())
+}
+
+/// Safely deletes an EFI bootloader backup folder strictly inside `<backup_root>/efi/`.
+/// Returns approximate bytes freed.
+pub fn delete_esp_backup(backup_root: &Path, backup_id: &str) -> Result<u64> {
+    validate_backup_id(backup_id)?;
+    let efi_root = backup_root.join("efi");
+    let target = efi_root.join(backup_id);
+    if !target.is_dir() {
+        bail!("EFI backup '{}' not found", backup_id);
+    }
+    let canon_root = std::fs::canonicalize(&efi_root)?;
+    let canon_target = std::fs::canonicalize(&target)?;
+    if !canon_target.starts_with(&canon_root) || canon_target == canon_root {
+        bail!("Refusing to delete path outside EFI backup directory");
+    }
+    let freed = dir_size_bytes(&canon_target);
+    std::fs::remove_dir_all(&canon_target)?;
+    Ok(freed)
+}
+
+/// Safely deletes a disk snapshot file (`.odbimg` or `.img`) and its companion `.json` manifest
+/// strictly inside `<backup_root>/macos/`. Returns bytes freed.
+pub fn delete_disk_snapshot(backup_root: &Path, snapshot_path: &Path) -> Result<u64> {
+    let macos_root = backup_root.join("macos");
+    if !snapshot_path.is_file() {
+        bail!("Snapshot file '{}' not found", snapshot_path.display());
+    }
+    let canon_root = std::fs::canonicalize(&macos_root)?;
+    let canon_target = std::fs::canonicalize(snapshot_path)?;
+    if !canon_target.starts_with(&canon_root) || canon_target == canon_root {
+        bail!("Refusing to delete snapshot outside Studio backups directory");
+    }
+    let mut freed = std::fs::metadata(&canon_target).map(|m| m.len()).unwrap_or(0);
+    std::fs::remove_file(&canon_target)?;
+    // Also remove companion .json manifest if present
+    if let Some(stem) = canon_target.file_stem().and_then(|s| s.to_str()) {
+        let manifest = canon_root.join(format!("{}.json", stem));
+        if manifest.is_file() {
+            freed = freed.saturating_add(std::fs::metadata(&manifest).map(|m| m.len()).unwrap_or(0));
+            let _ = std::fs::remove_file(&manifest);
+        }
+    }
+    Ok(freed)
+}
+
+/// Safely deletes a macOS user-data backup folder strictly inside `<backup_root>/macos/`.
+/// Returns bytes freed.
+pub fn delete_macos_user_backup(backup_root: &Path, backup_id: &str) -> Result<u64> {
+    validate_backup_id(backup_id)?;
+    let macos_root = backup_root.join("macos");
+    let target = macos_root.join(backup_id);
+    if !target.is_dir() {
+        bail!("macOS user backup '{}' not found", backup_id);
+    }
+    let canon_root = std::fs::canonicalize(&macos_root)?;
+    let canon_target = std::fs::canonicalize(&target)?;
+    if !canon_target.starts_with(&canon_root) || canon_target == canon_root {
+        bail!("Refusing to delete path outside macOS backup directory");
+    }
+    let freed = dir_size_bytes(&canon_target);
+    std::fs::remove_dir_all(&canon_target)?;
+    Ok(freed)
 }
 
 #[cfg(target_os = "windows")]
@@ -1527,5 +1868,34 @@ mod tests {
             &out[15 * 1024 * 1024..16 * 1024 * 1024],
             &orig[15 * 1024 * 1024..16 * 1024 * 1024]
         );
+    }
+
+    #[test]
+    fn sandboxed_backup_deletion_works_and_blocks_traversal() {
+        let root = std::env::temp_dir().join("odb_backup_del_test");
+        let _ = std::fs::remove_dir_all(&root);
+        let efi_dir = root.join("efi/efi-test-123");
+        let mac_dir = root.join("macos");
+        std::fs::create_dir_all(&efi_dir).unwrap();
+        std::fs::create_dir_all(&mac_dir).unwrap();
+        std::fs::write(efi_dir.join("manifest.json"), b"{}").unwrap();
+
+        let snap = mac_dir.join("snap-1.odbimg");
+        let snap_json = mac_dir.join("snap-1.json");
+        std::fs::write(&snap, vec![1u8; 4096]).unwrap();
+        std::fs::write(&snap_json, b"{}").unwrap();
+
+        // Path traversal must be rejected
+        assert!(delete_esp_backup(&root, "../macos").is_err());
+        assert!(delete_disk_snapshot(&root, &efi_dir.join("manifest.json")).is_err());
+
+        // Valid deletions succeed and free bytes
+        let freed_efi = delete_esp_backup(&root, "efi-test-123").unwrap();
+        assert!(freed_efi > 0 && !efi_dir.exists());
+
+        let freed_snap = delete_disk_snapshot(&root, &snap).unwrap();
+        assert!(freed_snap >= 4096 && !snap.exists() && !snap_json.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
