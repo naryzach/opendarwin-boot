@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.0",
+  "schema_version": "0.2.0",
   "architectures": [
     {
       "family": "NVIDIA Turing (TU116)",
@@ -29,7 +29,7 @@
       "graphics_3d_class": "0xc597",
       "compute_class": "0xc5c0",
       "nak_isa": "SM_75",
-      "driver_kext": "NVDATuring.kext",
+      "driver_kext": "OpenDarwinNV.kext",
       "status": "planned_track2"
     },
     {
@@ -39,18 +39,30 @@
       "marketing_names": ["GeForce RTX 3090", "GeForce RTX 3070"],
       "gsp_firmware": "gsp_ga10x.bin",
       "nak_isa": "SM_86",
-      "driver_kext": "NVDAAmpere.kext",
+      "driver_kext": "OpenDarwinNV.kext",
       "status": "planned_track2"
     },
     {
-      "family": "NVIDIA Blackwell / Ada (AD10x/GB20x)",
+      "family": "NVIDIA Ada Lovelace (AD10x)",
       "vendor_id": "0x10de",
-      "device_ids": ["0x2684", "0x2c05"],
-      "marketing_names": ["GeForce RTX 4090", "GeForce RTX 5070 Ti"],
+      "device_ids": ["0x2684"],
+      "marketing_names": ["GeForce RTX 4090"],
       "gsp_firmware": "gsp_ad10x.bin",
-      "nak_isa": "SM_89+",
+      "nak_isa": "SM_89",
       "driver_kext": "OpenDarwinNV.kext",
       "status": "planned_track2"
+    },
+    {
+      "family": "NVIDIA Blackwell (GB203)",
+      "vendor_id": "0x10de",
+      "device_ids": ["0x2c05"],
+      "marketing_names": ["GeForce RTX 5070 Ti"],
+      "gsp_firmware": "gsp_gb20x.bin",
+      "booter_load": "fmc-gb20x",
+      "display_class": "0xca7d",
+      "nak_isa": "SM_120",
+      "driver_kext": "OpenDarwinNV.kext",
+      "status": "active_blackwell_bringup"
     }
   ]
 }
