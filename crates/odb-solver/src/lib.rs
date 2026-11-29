@@ -787,44 +787,52 @@ pub fn solve_build_plan(
             ) || (dev.class_name == "Net" && (name_lo.contains("wi-fi") || name_lo.contains("wireless"))))
         {
             has_intel_wifi = true;
-            // Use native AirportItlwm.kext on Catalina 10.15 through Sonoma 14 so macOS Wi-Fi
-            // works directly in the menu bar & System Preferences without needing HeliPort.app!
+            // Bundle kernel-version-gated AirportItlwm + Bluetooth kexts so in-place macOS upgrades
+            // (e.g. Catalina 10.15 -> Ventura 13) keep native Wi-Fi & Bluetooth working BOTH before
+            // the upgrade (Catalina 19.x) AND after rebooting into the new OS (Ventura 22.x+)!
             let t_lo = target_macos.to_lowercase();
-            let supports_native_airport_itlwm = t_lo.contains("catalina")
-                || t_lo.contains("10.15")
-                || t_lo.contains("bigsur")
-                || t_lo.contains("11")
-                || t_lo.contains("monterey")
-                || t_lo.contains("12")
-                || t_lo.contains("ventura")
-                || t_lo.contains("13")
-                || t_lo.contains("sonoma")
-                || t_lo.contains("14");
-            let wifi_kext = if supports_native_airport_itlwm {
-                "AirportItlwm.kext"
+            let mut wifi_kexts: Vec<&str> = Vec::new();
+            if t_lo.contains("catalina") || t_lo.contains("10.15") {
+                wifi_kexts.push("AirportItlwm_Catalina.kext");
+            } else if t_lo.contains("bigsur") || t_lo.contains("11") {
+                wifi_kexts.push("AirportItlwm_Catalina.kext");
+                wifi_kexts.push("AirportItlwm_BigSur.kext");
+            } else if t_lo.contains("monterey") || t_lo.contains("12") {
+                wifi_kexts.push("AirportItlwm_Catalina.kext");
+                wifi_kexts.push("AirportItlwm_Monterey.kext");
+            } else if t_lo.contains("ventura") || t_lo.contains("13") {
+                wifi_kexts.push("AirportItlwm_Catalina.kext");
+                wifi_kexts.push("AirportItlwm_Ventura.kext");
+            } else if t_lo.contains("sonoma") || t_lo.contains("14") {
+                wifi_kexts.push("AirportItlwm_Catalina.kext");
+                wifi_kexts.push("AirportItlwm_Sonoma.kext");
             } else {
-                "itlwm.kext"
-            };
-            kexts.insert(wifi_kext.to_string());
-            kexts.insert("IntelBluetoothFirmware.kext".to_string());
-            if monterey_plus {
-                kexts.insert("IntelBTPatcher.kext".to_string());
-                kexts.insert("BlueToolFixup.kext".to_string());
-            } else {
-                kexts.insert("IntelBluetoothInjector.kext".to_string());
+                wifi_kexts.push("itlwm.kext");
             }
+            for wk in &wifi_kexts {
+                kexts.insert((*wk).to_string());
+            }
+            // Kernel-gated Intel Bluetooth stack:
+            //   IntelBluetoothFirmware.kext (all macOS)
+            //   IntelBluetoothInjector.kext (MinKernel=19.0.0, MaxKernel=20.99.99 -> Catalina/Big Sur only)
+            //   BlueToolFixup.kext + IntelBTPatcher.kext (MinKernel=21.0.0 -> Monterey/Ventura/Sonoma/Sequoia+)
+            kexts.insert("IntelBluetoothFirmware.kext".to_string());
+            kexts.insert("IntelBluetoothInjector.kext".to_string());
+            kexts.insert("IntelBTPatcher.kext".to_string());
+            kexts.insert("BlueToolFixup.kext".to_string());
+
+            let supports_native_airport_itlwm = !wifi_kexts.contains(&"itlwm.kext");
             hardware_compat.push(HardwareDriverItem {
                 category: "Wi-Fi & Bluetooth".to_string(),
                 device_name: dev.name.clone(),
                 pci_id,
                 status: "supported".to_string(),
-                assigned_driver: if monterey_plus {
-                    format!("{} + IntelBluetoothFirmware.kext + IntelBTPatcher.kext + BlueToolFixup.kext", wifi_kext)
-                } else {
-                    format!("{} + IntelBluetoothFirmware.kext + IntelBluetoothInjector.kext", wifi_kext)
-                },
+                assigned_driver: format!(
+                    "{} + IntelBluetoothFirmware + Kernel-Gated BT (10.15–26)",
+                    wifi_kexts.join(" + ")
+                ),
                 notes: if supports_native_airport_itlwm {
-                    "Native macOS menu-bar Wi-Fi (AirportItlwm) + Intel Bluetooth — works immediately with no companion app.".to_string()
+                    "Upgrade-safe dual-kernel native macOS Wi-Fi (AirportItlwm gated by Darwin MinKernel/MaxKernel) + Bluetooth — stays online before & after in-place macOS upgrades.".to_string()
                 } else {
                     "Intel Wi-Fi via itlwm.kext (pair with HeliPort.app on Sequoia/Tahoe) + Intel Bluetooth.".to_string()
                 },
@@ -944,9 +952,9 @@ pub fn solve_build_plan(
 
     kexts.insert("USBToolBox.kext".to_string());
     kexts.insert("UTBMap.kext".to_string());
-    if !legacy_usb {
-        kexts.insert("RestrictEvents.kext".to_string());
-    }
+    // Always bundle RestrictEvents.kext so native macOS Software Update / OTA upgrades work seamlessly
+    kexts.insert("RestrictEvents.kext".to_string());
+    let _ = (legacy_usb, monterey_plus);
     kernel_quirks.xhci_port_limit = false;
     quirks.insert("ReleaseUsbOwnership".to_string());
     let active_usb_summary = if profile.active_usb_ports.is_empty() {

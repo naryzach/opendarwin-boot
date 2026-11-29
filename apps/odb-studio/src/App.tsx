@@ -552,22 +552,32 @@ export default function App() {
     });
   }
 
-  function promptBackupMacos(drive: TargetDriveInfo, mode: "user_data" | "raw_esp") {
+  function promptBackupMacos(drive: TargetDriveInfo, mode: "user_data" | "raw_esp" | "raw_disk") {
     requestConfirm({
       severity: "warn",
       title:
         mode === "user_data"
           ? `Back Up macOS User Data from ${drive.model}?`
-          : `Create Raw EFI Partition Snapshot (.img) of ${drive.model}?`,
+          : mode === "raw_disk"
+            ? `Create Full Raw Disk Snapshot (.img) of ${drive.model} (${fmtBytes(drive.size_bytes)})?`
+            : `Create Raw EFI Partition Snapshot (.img) of ${drive.model}?`,
       description:
         mode === "user_data"
           ? "Read-only APFS backup of /Users home directories (Desktop, Documents, Downloads, dotfiles, Clover/EFI backups) + SystemVersion.plist into your Studio backups folder."
-          : "Creates an exact sector-by-sector .img snapshot of the drive's FAT32 EFI System Partition in your Studio backups folder.",
+          : mode === "raw_disk"
+            ? "Streams a complete bit-for-bit sector snapshot (.img) of the entire physical drive (EFI + APFS macOS) so you can roll back completely if an OS upgrade fails. Make sure your workspace drive has enough free space."
+            : "Creates an exact sector-by-sector .img snapshot of the drive's FAT32 EFI System Partition in your Studio backups folder.",
       details: [
-        `Source Drive: ${drive.device_path} (${drive.model})`,
-        `Mode: ${mode === "user_data" ? "APFS User Data & Configs (read-only)" : "Raw ESP .img snapshot (read-only)"}`,
+        `Source Drive: ${drive.device_path} (${drive.model}, ${fmtBytes(drive.size_bytes)})`,
+        `Mode: ${
+          mode === "user_data"
+            ? "APFS User Data & Configs (read-only)"
+            : mode === "raw_disk"
+              ? "Full Disk Raw .img Snapshot (read-only, bit-for-bit rollback)"
+              : "Raw ESP .img snapshot (read-only)"
+        }`,
       ],
-      confirmLabel: "Start Backup",
+      confirmLabel: mode === "raw_disk" ? "Start Full Disk Snapshot" : "Start Backup",
       onConfirm: async () => {
         setBusy(true);
         try {
@@ -1244,7 +1254,7 @@ export default function App() {
           <div className="brand-mark">OD</div>
           <div className="brand-text">
             <strong>OpenDarwinBoot</strong>
-            <span>Studio v0.4.5</span>
+            <span>Studio v0.5.0</span>
           </div>
         </div>
 
@@ -1668,9 +1678,14 @@ export default function App() {
                         </button>
                       )}
                       {d.has_macos_partitions && (
-                        <button className="btn secondary sm" onClick={() => promptBackupMacos(d, "user_data")} disabled={busy}>
-                          Backup macOS Data
-                        </button>
+                        <>
+                          <button className="btn secondary sm" onClick={() => promptBackupMacos(d, "user_data")} disabled={busy}>
+                            Backup macOS Data
+                          </button>
+                          <button className="btn secondary sm" onClick={() => promptBackupMacos(d, "raw_disk")} disabled={busy}>
+                            Full Disk Snapshot (.img)
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>

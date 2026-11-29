@@ -611,6 +611,16 @@ Write-Output $cand
         let mut backup_folder = None;
 
         let copy_res: Result<usize> = (|| {
+            // Keep at most 1 prior on-ESP backup so a 200 MB FAT32 ESP never fills up across updates
+            // (full historical EFI backups are preserved in Studio's local backups/efi/ folder).
+            if let Ok(rd) = std::fs::read_dir(&esp_root) {
+                for ent in rd.flatten() {
+                    let n = ent.file_name().to_string_lossy().to_string();
+                    if n.starts_with("EFI.odb-backup-") && ent.path().is_dir() {
+                        let _ = std::fs::remove_dir_all(ent.path());
+                    }
+                }
+            }
             if dest_efi.exists() {
                 let ts = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

@@ -31,98 +31,144 @@ fn dortania_ssdt_url(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Verified GitHub release URLs for real OpenCore kext packages (macOS-version-aware for AirportItlwm).
-fn kext_download_spec(kext_name: &str, target_macos: &str) -> Option<(&'static str, &'static str)> {
-    // Returns (cache_zip_filename, url)
+/// Verified GitHub release URLs for real OpenCore kext packages.
+/// Supports kernel-version-gated AirportItlwm_<OS>.kext bundles for seamless in-place macOS upgrades.
+fn kext_download_spec(kext_name: &str, target_macos: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    // Returns (cache_zip_filename, url, inner_kext_name_in_zip)
     match kext_name {
+        "AirportItlwm_Catalina.kext" => Some((
+            "AirportItlwm_v2.3.0_stable_Catalina.kext.zip",
+            "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/AirportItlwm_v2.3.0_stable_Catalina.kext.zip",
+            "AirportItlwm.kext",
+        )),
+        "AirportItlwm_BigSur.kext" => Some((
+            "AirportItlwm_v2.3.0_stable_BigSur.kext.zip",
+            "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/AirportItlwm_v2.3.0_stable_BigSur.kext.zip",
+            "AirportItlwm.kext",
+        )),
+        "AirportItlwm_Monterey.kext" => Some((
+            "AirportItlwm_v2.3.0_stable_Monterey.kext.zip",
+            "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/AirportItlwm_v2.3.0_stable_Monterey.kext.zip",
+            "AirportItlwm.kext",
+        )),
+        "AirportItlwm_Ventura.kext" => Some((
+            "AirportItlwm_v2.3.0_stable_Ventura.kext.zip",
+            "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/AirportItlwm_v2.3.0_stable_Ventura.kext.zip",
+            "AirportItlwm.kext",
+        )),
+        "AirportItlwm_Sonoma.kext" => Some((
+            "AirportItlwm_v2.3.0_stable_Sonoma14.4.kext.zip",
+            "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/AirportItlwm_v2.3.0_stable_Sonoma14.4.kext.zip",
+            "AirportItlwm.kext",
+        )),
         "AirportItlwm.kext" => {
             let t = target_macos.to_lowercase();
             if t.contains("catalina") || t.contains("10.15") {
-                Some((
-                    "AirportItlwm_v2.3.0_stable_Catalina.kext.zip",
-                    "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/AirportItlwm_v2.3.0_stable_Catalina.kext.zip",
-                ))
+                kext_download_spec("AirportItlwm_Catalina.kext", target_macos)
             } else if t.contains("bigsur") || t.contains("11") {
-                Some((
-                    "AirportItlwm_v2.3.0_stable_BigSur.kext.zip",
-                    "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/AirportItlwm_v2.3.0_stable_BigSur.kext.zip",
-                ))
+                kext_download_spec("AirportItlwm_BigSur.kext", target_macos)
             } else if t.contains("monterey") || t.contains("12") {
-                Some((
-                    "AirportItlwm_v2.3.0_stable_Monterey.kext.zip",
-                    "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/AirportItlwm_v2.3.0_stable_Monterey.kext.zip",
-                ))
+                kext_download_spec("AirportItlwm_Monterey.kext", target_macos)
             } else if t.contains("ventura") || t.contains("13") {
-                Some((
-                    "AirportItlwm_v2.3.0_stable_Ventura.kext.zip",
-                    "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/AirportItlwm_v2.3.0_stable_Ventura.kext.zip",
-                ))
+                kext_download_spec("AirportItlwm_Ventura.kext", target_macos)
             } else {
-                Some((
-                    "AirportItlwm_v2.3.0_stable_Sonoma14.4.kext.zip",
-                    "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/AirportItlwm_v2.3.0_stable_Sonoma14.4.kext.zip",
-                ))
+                kext_download_spec("AirportItlwm_Sonoma.kext", target_macos)
             }
         }
         "Lilu.kext" => Some((
             "Lilu-1.7.0-RELEASE.zip",
             "https://github.com/acidanthera/Lilu/releases/download/1.7.0/Lilu-1.7.0-RELEASE.zip",
+            "Lilu.kext",
         )),
-        "VirtualSMC.kext" | "SMCProcessor.kext" | "SMCSuperIO.kext" => Some((
+        "VirtualSMC.kext" => Some((
             "VirtualSMC-1.3.4-RELEASE.zip",
             "https://github.com/acidanthera/VirtualSMC/releases/download/1.3.4/VirtualSMC-1.3.4-RELEASE.zip",
+            "VirtualSMC.kext",
+        )),
+        "SMCProcessor.kext" => Some((
+            "VirtualSMC-1.3.4-RELEASE.zip",
+            "https://github.com/acidanthera/VirtualSMC/releases/download/1.3.4/VirtualSMC-1.3.4-RELEASE.zip",
+            "SMCProcessor.kext",
+        )),
+        "SMCSuperIO.kext" => Some((
+            "VirtualSMC-1.3.4-RELEASE.zip",
+            "https://github.com/acidanthera/VirtualSMC/releases/download/1.3.4/VirtualSMC-1.3.4-RELEASE.zip",
+            "SMCSuperIO.kext",
         )),
         "WhateverGreen.kext" => Some((
             "WhateverGreen-1.6.9-RELEASE.zip",
             "https://github.com/acidanthera/WhateverGreen/releases/download/1.6.9/WhateverGreen-1.6.9-RELEASE.zip",
+            "WhateverGreen.kext",
         )),
         "AppleALC.kext" => Some((
             "AppleALC-1.9.3-RELEASE.zip",
             "https://github.com/acidanthera/AppleALC/releases/download/1.9.3/AppleALC-1.9.3-RELEASE.zip",
+            "AppleALC.kext",
         )),
         "IntelMausi.kext" => Some((
             "IntelMausi-1.0.8-RELEASE.zip",
             "https://github.com/acidanthera/IntelMausi/releases/download/1.0.8/IntelMausi-1.0.8-RELEASE.zip",
+            "IntelMausi.kext",
         )),
         "AppleIGC.kext" => Some((
             "AppleIGC-1.9.zip",
             "https://github.com/SongXiaoXi/AppleIGC/releases/download/v1.9/AppleIGC.kext.zip",
+            "AppleIGC.kext",
         )),
         "RealtekRTL8111.kext" => Some((
             "RealtekRTL8111-V2.4.2.zip",
             "https://github.com/Mieze/RTL8111_driver_for_OS_X/releases/download/2.4.2/RealtekRTL8111-V2.4.2.zip",
+            "RealtekRTL8111.kext",
         )),
         "LucyRTL8125Ethernet.kext" => Some((
             "LucyRTL8125Ethernet-V1.1.0.zip",
             "https://github.com/Mieze/LucyRTL8125Ethernet/releases/download/1.1.0/LucyRTL8125Ethernet-V1.1.0.zip",
+            "LucyRTL8125Ethernet.kext",
         )),
         "NVMeFix.kext" => Some((
             "NVMeFix-1.1.2-RELEASE.zip",
             "https://github.com/acidanthera/NVMeFix/releases/download/1.1.2/NVMeFix-1.1.2-RELEASE.zip",
+            "NVMeFix.kext",
         )),
         "RestrictEvents.kext" => Some((
             "RestrictEvents-1.1.5-RELEASE.zip",
             "https://github.com/acidanthera/RestrictEvents/releases/download/1.1.5/RestrictEvents-1.1.5-RELEASE.zip",
+            "RestrictEvents.kext",
         )),
         "itlwm.kext" => Some((
             "itlwm_v2.3.0_stable.kext.zip",
             "https://github.com/OpenIntelWireless/itlwm/releases/download/v2.3.0/itlwm_v2.3.0_stable.kext.zip",
+            "itlwm.kext",
         )),
-        "IntelBluetoothFirmware.kext" | "IntelBTPatcher.kext" | "IntelBluetoothInjector.kext" => Some((
+        "IntelBluetoothFirmware.kext" => Some((
             "IntelBluetooth-v2.4.0.zip",
             "https://github.com/OpenIntelWireless/IntelBluetoothFirmware/releases/download/v2.4.0/IntelBluetooth-v2.4.0.zip",
+            "IntelBluetoothFirmware.kext",
+        )),
+        "IntelBTPatcher.kext" => Some((
+            "IntelBluetooth-v2.4.0.zip",
+            "https://github.com/OpenIntelWireless/IntelBluetoothFirmware/releases/download/v2.4.0/IntelBluetooth-v2.4.0.zip",
+            "IntelBTPatcher.kext",
+        )),
+        "IntelBluetoothInjector.kext" => Some((
+            "IntelBluetooth-v2.4.0.zip",
+            "https://github.com/OpenIntelWireless/IntelBluetoothFirmware/releases/download/v2.4.0/IntelBluetooth-v2.4.0.zip",
+            "IntelBluetoothInjector.kext",
         )),
         "BlueToolFixup.kext" => Some((
             "BrcmPatchRAM-2.6.9-RELEASE.zip",
             "https://github.com/acidanthera/BrcmPatchRAM/releases/download/2.6.9/BrcmPatchRAM-2.6.9-RELEASE.zip",
+            "BlueToolFixup.kext",
         )),
         "USBInjectAll.kext" => Some((
             "USBInjectAll-0.7.6-RELEASE.zip",
             "https://github.com/Sniki/OS-X-USB-Inject-All/releases/download/v0.7.6/USBInjectAll-0.7.6-RELEASE.zip",
+            "USBInjectAll.kext",
         )),
         "USBToolBox.kext" => Some((
             "USBToolBox-1.1.1-RELEASE.zip",
             "https://github.com/USBToolBox/kext/releases/download/1.1.1/USBToolBox-1.1.1-RELEASE.zip",
+            "USBToolBox.kext",
         )),
         _ => None,
     }
@@ -255,12 +301,17 @@ pub fn ensure_opencore_assets(cache_dir: &Path) -> Result<OpenCoreCacheSummary> 
     })
 }
 
-/// Extract a named `.kext` bundle from a cached release zip into `kexts_dir/<kext_name>`.
+/// Extract a named `.kext` bundle (`inner_kext_name`) from a cached release zip into `kexts_dir/<dest_kext_name>`.
 /// Skips `__MACOSX/` and `Debug/` directories when a `Release/` or top-level bundle exists.
-fn extract_kext_from_zip(zip_path: &Path, kext_name: &str, dest_kexts_dir: &Path) -> Result<bool> {
+fn extract_kext_from_zip(
+    zip_path: &Path,
+    inner_kext_name: &str,
+    dest_kext_name: &str,
+    dest_kexts_dir: &Path,
+) -> Result<bool> {
     let file = File::open(zip_path)?;
     let mut archive = ZipArchive::new(file)?;
-    let needle = format!("{}/", kext_name);
+    let needle = format!("{}/", inner_kext_name);
 
     // Find best matching prefix for `<kext_name>/` inside the zip (prefer Release/ or shortest path, ignore __MACOSX and Debug)
     let mut best_prefix: Option<String> = None;
@@ -303,7 +354,7 @@ fn extract_kext_from_zip(zip_path: &Path, kext_name: &str, dest_kexts_dir: &Path
         return Ok(false);
     };
 
-    let target_root = dest_kexts_dir.join(kext_name);
+    let target_root = dest_kexts_dir.join(dest_kext_name);
     if target_root.exists() {
         let _ = std::fs::remove_dir_all(&target_root);
     }
@@ -459,7 +510,7 @@ fn ensure_and_stage_kexts(
         if kext == "UTBMap.kext" {
             continue; // Generated locally from live host USB port map
         }
-        let Some((zip_name, url)) = kext_download_spec(kext, target_macos) else {
+        let Some((zip_name, url, inner_name)) = kext_download_spec(kext, target_macos) else {
             continue;
         };
         let zip_path = kext_cache.join(zip_name);
@@ -469,7 +520,7 @@ fn ensure_and_stage_kexts(
             }
         }
         if zip_path.exists() {
-            if let Ok(true) = extract_kext_from_zip(&zip_path, kext, kexts_dir) {
+            if let Ok(true) = extract_kext_from_zip(&zip_path, inner_name, kext, kexts_dir) {
                 staged.push(kext.clone());
             }
         }
@@ -531,6 +582,20 @@ fn plist_bool(v: bool) -> &'static str {
     if v { "<true/>" } else { "<false/>" }
 }
 
+fn kext_kernel_bounds(kext: &str) -> (&'static str, &'static str) {
+    // Returns (MinKernel, MaxKernel) so dual-kernel upgrade EFIs seamlessly span Catalina -> Ventura/Sonoma/Sequoia!
+    match kext {
+        "AirportItlwm_Catalina.kext" => ("19.0.0", "19.99.99"),
+        "AirportItlwm_BigSur.kext" => ("20.0.0", "20.99.99"),
+        "AirportItlwm_Monterey.kext" => ("21.0.0", "21.99.99"),
+        "AirportItlwm_Ventura.kext" => ("22.0.0", "22.99.99"),
+        "AirportItlwm_Sonoma.kext" => ("23.0.0", "23.99.99"),
+        "IntelBluetoothInjector.kext" => ("19.0.0", "20.99.99"),
+        "BlueToolFixup.kext" | "IntelBTPatcher.kext" => ("21.0.0", ""),
+        _ => ("", ""),
+    }
+}
+
 /// Generate a full OpenCore 1.0.8 schema-compliant config.plist.
 pub fn generate_config_plist_xml(
     plan: &BuildPlan,
@@ -571,9 +636,10 @@ pub fn generate_config_plist_xml(
             .get(kext)
             .cloned()
             .unwrap_or_else(|| format!("Contents/MacOS/{}", kext.trim_end_matches(".kext")));
+        let (min_kern, max_kern) = kext_kernel_bounds(kext);
         kext_add.push_str(&format!(
-            "      <dict>\n        <key>Arch</key>\n        <string>x86_64</string>\n        <key>BundlePath</key>\n        <string>{0}</string>\n        <key>Comment</key>\n        <string>{0}</string>\n        <key>Enabled</key>\n        <true/>\n        <key>ExecutablePath</key>\n        <string>{1}</string>\n        <key>MaxKernel</key>\n        <string></string>\n        <key>MinKernel</key>\n        <string></string>\n        <key>PlistPath</key>\n        <string>Contents/Info.plist</string>\n      </dict>\n",
-            kext, exec_path
+            "      <dict>\n        <key>Arch</key>\n        <string>x86_64</string>\n        <key>BundlePath</key>\n        <string>{0}</string>\n        <key>Comment</key>\n        <string>{0}</string>\n        <key>Enabled</key>\n        <true/>\n        <key>ExecutablePath</key>\n        <string>{1}</string>\n        <key>MaxKernel</key>\n        <string>{3}</string>\n        <key>MinKernel</key>\n        <string>{2}</string>\n        <key>PlistPath</key>\n        <string>Contents/Info.plist</string>\n      </dict>\n",
+            kext, exec_path, min_kern, max_kern
         ));
     }
 
@@ -610,7 +676,8 @@ pub fn generate_config_plist_xml(
         }
     }
 
-    let has_airport_itlwm = available_kexts.contains("AirportItlwm.kext");
+    let has_airport_itlwm = available_kexts.contains("AirportItlwm_Catalina.kext")
+        || available_kexts.contains("AirportItlwm.kext");
     // Always keep SecureBootModel=Disabled to prevent UEFI NVRAM bootstrap halts on Z390/desktop boards
     // ("Failed to bootstrap SB NVRAM values - Invalid Parameter"); rely on Kernel->Force for IO80211Family!
     let secure_boot_model = "Disabled";
@@ -876,7 +943,7 @@ pub fn generate_config_plist_xml(
     <key>CustomMemory</key><false/>
     <key>Generic</key>
     <dict>
-      <key>AdviseFeatures</key><false/>
+      <key>AdviseFeatures</key><true/>
       <key>MaxBIOSVersion</key><false/>
       <key>MLB</key><string>{mlb}</string>
       <key>ProcessorType</key><integer>0</integer>
