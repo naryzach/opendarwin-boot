@@ -611,17 +611,9 @@ pub fn generate_config_plist_xml(
     }
 
     let has_airport_itlwm = available_kexts.contains("AirportItlwm.kext");
-    let target_lo = plan.target_macos.to_lowercase();
-    let use_default_sbm = has_airport_itlwm
-        && (target_lo.contains("catalina")
-            || target_lo.contains("10.15")
-            || target_lo.contains("bigsur")
-            || target_lo.contains("11")
-            || target_lo.contains("monterey")
-            || target_lo.contains("12")
-            || target_lo.contains("ventura")
-            || target_lo.contains("13"));
-    let secure_boot_model = if use_default_sbm { "Default" } else { "Disabled" };
+    // Always keep SecureBootModel=Disabled to prevent UEFI NVRAM bootstrap halts on Z390/desktop boards
+    // ("Failed to bootstrap SB NVRAM values - Invalid Parameter"); rely on Kernel->Force for IO80211Family!
+    let secure_boot_model = "Disabled";
 
     // On macOS 10.15 Catalina (and Recovery/prelinkedkernel boots), AirportItlwm.kext requires
     // IONetworkingFamily, corecapture, and IO80211Family to be force-loaded from /S/L/E so the
