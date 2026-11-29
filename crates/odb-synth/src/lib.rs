@@ -610,6 +610,63 @@ pub fn generate_config_plist_xml(
         }
     }
 
+    let has_airport_itlwm = available_kexts.contains("AirportItlwm.kext");
+    let target_lo = plan.target_macos.to_lowercase();
+    let use_default_sbm = has_airport_itlwm
+        && (target_lo.contains("catalina")
+            || target_lo.contains("10.15")
+            || target_lo.contains("bigsur")
+            || target_lo.contains("11")
+            || target_lo.contains("monterey")
+            || target_lo.contains("12")
+            || target_lo.contains("ventura")
+            || target_lo.contains("13"));
+    let secure_boot_model = if use_default_sbm { "Default" } else { "Disabled" };
+
+    // On macOS 10.15 Catalina (and Recovery/prelinkedkernel boots), AirportItlwm.kext requires
+    // IONetworkingFamily, corecapture, and IO80211Family to be force-loaded from /S/L/E so the
+    // native Apple Wi-Fi stack initializes cleanly for any Intel Wi-Fi card (AC-9560, AX200/201/210, etc.).
+    let kernel_force_xml = if has_airport_itlwm {
+        r#"    <key>Force</key>
+    <array>
+      <dict>
+        <key>Arch</key><string>x86_64</string>
+        <key>BundlePath</key><string>System/Library/Extensions/IONetworkingFamily.kext</string>
+        <key>Comment</key><string>Force-load IONetworkingFamily for AirportItlwm on Catalina</string>
+        <key>Enabled</key><true/>
+        <key>ExecutablePath</key><string>Contents/MacOS/IONetworkingFamily</string>
+        <key>Identifier</key><string>com.apple.iokit.IONetworkingFamily</string>
+        <key>MaxKernel</key><string>19.99.99</string>
+        <key>MinKernel</key><string>19.0.0</string>
+        <key>PlistPath</key><string>Contents/Info.plist</string>
+      </dict>
+      <dict>
+        <key>Arch</key><string>x86_64</string>
+        <key>BundlePath</key><string>System/Library/Extensions/corecapture.kext</string>
+        <key>Comment</key><string>Force-load corecapture for IO80211Family / AirportItlwm on Catalina</string>
+        <key>Enabled</key><true/>
+        <key>ExecutablePath</key><string>Contents/MacOS/corecapture</string>
+        <key>Identifier</key><string>com.apple.driver.corecapture</string>
+        <key>MaxKernel</key><string>19.99.99</string>
+        <key>MinKernel</key><string>19.0.0</string>
+        <key>PlistPath</key><string>Contents/Info.plist</string>
+      </dict>
+      <dict>
+        <key>Arch</key><string>x86_64</string>
+        <key>BundlePath</key><string>System/Library/Extensions/IO80211Family.kext</string>
+        <key>Comment</key><string>Force-load IO80211Family for native Intel Wi-Fi (AirportItlwm) on Catalina</string>
+        <key>Enabled</key><true/>
+        <key>ExecutablePath</key><string>Contents/MacOS/IO80211Family</string>
+        <key>Identifier</key><string>com.apple.iokit.IO80211Family</string>
+        <key>MaxKernel</key><string>19.99.99</string>
+        <key>MinKernel</key><string>19.0.0</string>
+        <key>PlistPath</key><string>Contents/Info.plist</string>
+      </dict>
+    </array>"#
+    } else {
+        "    <key>Force</key><array/>"
+    };
+
     let (serial, mlb, uuid) = generate_smbios_fields(&plan.recommended_smbios);
     let bq = &plan.booter_quirks;
     let kq = &plan.kernel_quirks;
@@ -686,7 +743,7 @@ pub fn generate_config_plist_xml(
       <key>MaxKernel</key><string></string>
       <key>MinKernel</key><string></string>
     </dict>
-    <key>Force</key><array/>
+{kernel_force_xml}
     <key>Patch</key><array/>
     <key>Quirks</key>
     <dict>
@@ -768,7 +825,7 @@ pub fn generate_config_plist_xml(
       <key>PasswordHash</key><data></data>
       <key>PasswordSalt</key><data></data>
       <key>ScanPolicy</key><integer>0</integer>
-      <key>SecureBootModel</key><string>Disabled</string>
+      <key>SecureBootModel</key><string>{secure_boot_model}</string>
       <key>Vault</key><string>Optional</string>
     </dict>
     <key>Serial</key>
@@ -977,6 +1034,7 @@ pub fn generate_config_plist_xml(
         bq_sync_rt = plist_bool(bq.sync_runtime_permissions),
         dev_props_xml = dev_props_xml,
         kext_add = kext_add,
+        kernel_force_xml = kernel_force_xml,
         kq_xcpm = plist_bool(kq.apple_xcpm_cfg_lock),
         kq_iomapper = plist_bool(kq.disable_io_mapper),
         kq_aquantia = plist_bool(kq.force_aquantia_ethernet),
@@ -984,6 +1042,7 @@ pub fn generate_config_plist_xml(
         kq_power_timeout = plist_bool(kq.power_timeout_kernel_panic),
         kq_third_party = plist_bool(kq.third_party_drives),
         kq_xhci = plist_bool(kq.xhci_port_limit),
+        secure_boot_model = secure_boot_model,
         drivers_xml = drivers_xml,
         boot_args = plan.boot_args,
         smbios = plan.recommended_smbios,

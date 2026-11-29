@@ -1,6 +1,6 @@
 [package]
 name = "odb-studio"
-version = "0.4.3"
+version = "0.4.4"
 description = "OpenDarwinBoot Studio — Universal Hardware Profiler, Driver Builder & Boot Disk Flasher"
 edition = "2021"
 license = "MIT OR GPL-2.0-only"

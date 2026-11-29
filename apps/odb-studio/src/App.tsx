@@ -1244,7 +1244,7 @@ export default function App() {
           <div className="brand-mark">OD</div>
           <div className="brand-text">
             <strong>OpenDarwinBoot</strong>
-            <span>Studio v0.4.3</span>
+            <span>Studio v0.4.4</span>
           </div>
         </div>
 
