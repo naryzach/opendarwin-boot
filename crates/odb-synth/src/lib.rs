@@ -927,6 +927,11 @@ pub fn generate_config_plist_xml(
     </dict>
     <key>Delete</key>
     <dict>
+      <key>4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14</key>
+      <array>
+        <string>DefaultBackgroundColor</string>
+        <string>BridgeOSHardwareModel</string>
+      </array>
       <key>7C436110-AB2A-4BBB-A880-FE41995C9F82</key>
       <array>
         <string>boot-args</string>

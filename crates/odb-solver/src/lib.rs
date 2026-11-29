@@ -793,7 +793,11 @@ pub fn solve_build_plan(
             let t_lo = target_macos.to_lowercase();
             let mut wifi_kexts: Vec<&str> = Vec::new();
             if t_lo.contains("catalina") || t_lo.contains("10.15") {
+                // Always pre-bundle Ventura AirportItlwm alongside Catalina so an in-place
+                // Catalina -> Ventura upgrade keeps Wi-Fi working even if the user didn't
+                // manually switch the target OS dropdown before upgrading.
                 wifi_kexts.push("AirportItlwm_Catalina.kext");
+                wifi_kexts.push("AirportItlwm_Ventura.kext");
             } else if t_lo.contains("bigsur") || t_lo.contains("11") {
                 wifi_kexts.push("AirportItlwm_Catalina.kext");
                 wifi_kexts.push("AirportItlwm_BigSur.kext");
