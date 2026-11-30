@@ -128,6 +128,16 @@ async fn cmd_get_workspace_info(app: AppHandle) -> Result<WorkspaceInfo, String>
 }
 
 #[tauri::command]
+async fn cmd_disable_windows_fast_startup(app: AppHandle) -> Result<String, String> {
+    let msg = tauri::async_runtime::spawn_blocking(odb_probe::disable_windows_fast_startup)
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("odb-status", &msg);
+    Ok(msg)
+}
+
+#[tauri::command]
 async fn cmd_probe_host(app: AppHandle) -> Result<HardwareProfile, String> {
     let _ = app.emit("odb-status", "Probing host CPU, motherboard, GPUs, and PCIe tree...");
     let res = tauri::async_runtime::spawn_blocking(odb_probe::probe_host)
@@ -738,6 +748,15 @@ async fn cmd_repair_drive_efi(
             .ok()
             .and_then(|s| s.dsdt_detected_lpc_scope);
         let plan = odb_solver::solve_build_plan(&prof, cat.as_deref(), &target_macos)?;
+        let uses_intel_wifi = plan
+            .required_kexts
+            .iter()
+            .any(|k| k.starts_with("AirportItlwm") || k == "itlwm.kext");
+        if uses_intel_wifi && prof.windows_fast_startup_enabled == Some(true) {
+            if let Ok(msg) = odb_probe::disable_windows_fast_startup() {
+                let _ = app_clone.emit("odb-status", msg);
+            }
+        }
         let _ = app_clone.emit(
             "odb-status",
             format!("Synthesized {} plan ({}); bundling kexts, validating & installing to ESP...", plan.target_macos, plan.recommended_smbios),
@@ -1379,6 +1398,7 @@ pub fn run() {
             cmd_x86_preflight_kext,
             cmd_x86_generate_kit,
             cmd_x86_audit_disk,
+            cmd_disable_windows_fast_startup,
             cmd_probe_host,
             cmd_dump_firmware,
             cmd_solve_plan,

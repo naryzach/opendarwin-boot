@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import pkg from "../package.json";
+
+const APP_VERSION = pkg.version;
 
 type NavPage = "overview" | "builder" | "drives" | "vms" | "lab";
 type BuilderDest = "usb" | "file" | "efi";
@@ -40,6 +43,7 @@ interface HardwareProfile {
   cpu: CpuInfo[];
   board: { manufacturer: string; product: string; bios_version: string };
   gpus: GpuDevice[];
+  windows_fast_startup_enabled?: boolean | null;
 }
 
 interface HardwareDriverItem {
@@ -398,7 +402,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [statusLine, setStatusLine] = useState("Ready");
   const [cliExpanded, setCliExpanded] = useState(false);
-  const [logs, setLogs] = useState<string[]>(["[init] OpenDarwinBoot Studio v0.5.2 ready."]);
+  const [logs, setLogs] = useState<string[]>([`[init] OpenDarwinBoot Studio v${APP_VERSION} ready.`]);
   const [flashPct, setFlashPct] = useState<number | null>(null);
 
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
@@ -588,6 +592,23 @@ export default function App() {
       setUserBackups(list);
     } catch {
       // ignore
+    }
+  }
+
+  async function runDisableFastStartup() {
+    setBusy(true);
+    try {
+      const msg = await invoke<string>("cmd_disable_windows_fast_startup");
+      setStatusLine(msg);
+      appendLog(msg);
+      if (profile) {
+        setProfile({ ...profile, windows_fast_startup_enabled: false });
+      }
+    } catch (e) {
+      setStatusLine(`Fast Startup error: ${String(e)}`);
+      appendLog(String(e));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -1484,7 +1505,7 @@ export default function App() {
           <div className="brand-mark">OD</div>
           <div className="brand-text">
             <strong>OpenDarwinBoot</strong>
-            <span>Studio v0.5.0</span>
+            <span>Studio v{APP_VERSION}</span>
           </div>
         </div>
 
@@ -1547,6 +1568,19 @@ export default function App() {
         </header>
 
         <div className="content">
+          {profile?.windows_fast_startup_enabled && (
+            <div className="alert-bar warn" style={{ marginBottom: 14 }}>
+              <div style={{ flex: 1 }}>
+                <strong>Windows Fast Startup Enabled (Intel Wi-Fi Radio Lock Risk)</strong>
+                <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 3 }}>
+                  Windows Fast Startup (<code>HiberbootEnabled=1</code>) leaves Intel CNVi Wi-Fi cards (AC-9560 / AX201 / AX211) locked across shutdowns so macOS Wi-Fi stays stuck Off. Disable it here, then do one full power-off (10s power drain) before booting macOS.
+                </div>
+              </div>
+              <button className="btn warn sm" onClick={runDisableFastStartup} disabled={busy}>
+                Disable Fast Startup
+              </button>
+            </div>
+          )}
           {/* PAGE 1: OVERVIEW */}
           {page === "overview" && (
             <>

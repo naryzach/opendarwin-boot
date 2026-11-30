@@ -826,6 +826,15 @@ pub fn solve_build_plan(
             kexts.insert("BlueToolFixup.kext".to_string());
 
             let supports_native_airport_itlwm = !wifi_kexts.contains(&"itlwm.kext");
+            if profile.windows_fast_startup_enabled == Some(true) {
+                warnings.push(
+                    "Windows Fast Startup (HiberbootEnabled=1) is ENABLED — this locks Intel CNVi Wi-Fi radios (AC-9560/AX201/AX211) across reboots so macOS Wi-Fi stays stuck Off. Disable Fast Startup in Studio and perform one full PSU power-off (10s) before booting macOS."
+                        .to_string(),
+                );
+                bios_checklist.push(
+                    "Windows Power Options: Disable Fast Startup (HiberbootEnabled=0) + full cold shutdown (10s power drain) to prevent Intel CNVi Wi-Fi lock".to_string(),
+                );
+            }
             hardware_compat.push(HardwareDriverItem {
                 category: "Wi-Fi & Bluetooth".to_string(),
                 device_name: dev.name.clone(),

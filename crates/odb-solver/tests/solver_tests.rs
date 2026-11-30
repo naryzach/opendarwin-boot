@@ -40,6 +40,7 @@ fn test_pve_ryzen_1660ti_plan() {
         }],
         acpi_tables_detected: vec!["DSDT".to_string(), "SSDT".to_string()],
         active_usb_ports: vec![],
+        windows_fast_startup_enabled: None,
     };
 
     let catalog = Path::new("../../drivers/gpu-catalog.json");

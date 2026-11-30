@@ -61,6 +61,8 @@ pub struct HardwareProfile {
     pub acpi_tables_detected: Vec<String>,
     #[serde(default)]
     pub active_usb_ports: Vec<UsbPortInfo>,
+    #[serde(default)]
+    pub windows_fast_startup_enabled: Option<bool>,
 }
 
 fn parse_pci_token(id_str: &str, prefix: &str, len: usize) -> Option<String> {
@@ -268,6 +270,7 @@ fn probe_macos(hostname: String, has_avx2: bool, has_avx512: bool) -> Result<Har
         pci_devices,
         acpi_tables_detected: Vec::new(),
         active_usb_ports: Vec::new(),
+        windows_fast_startup_enabled: None,
     })
 }
 
@@ -407,6 +410,7 @@ $usb = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'USB\VI
     active_usb_ports.sort_by_key(|p| p.port_number);
 
     let acpi_tables_detected = list_windows_acpi_tables();
+    let windows_fast_startup_enabled = check_windows_fast_startup();
 
     Ok(HardwareProfile {
         schema_version: "0.2.0".to_string(),
@@ -419,7 +423,58 @@ $usb = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'USB\VI
         pci_devices,
         acpi_tables_detected,
         active_usb_ports,
+        windows_fast_startup_enabled,
     })
+}
+
+fn run_hidden_powershell(script: &str) -> Result<std::process::Output> {
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(std::process::Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    Ok(cmd.output()?)
+}
+
+/// Checks whether Windows Fast Startup (`HiberbootEnabled = 1`) is enabled in the registry.
+/// Fast Startup leaves Intel CNVi Wi-Fi cards (AC-9560 / AX201 / AX211) in a Windows-locked
+/// firmware/power state so macOS AirportItlwm shows Wi-Fi stuck Off after rebooting from Windows.
+pub fn check_windows_fast_startup() -> Option<bool> {
+    if !cfg!(target_os = "windows") {
+        return None;
+    }
+    let out = run_hidden_powershell(
+        "(Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power' -Name HiberbootEnabled -ErrorAction SilentlyContinue).HiberbootEnabled",
+    )
+    .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    match s.as_str() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Disables Windows Fast Startup (`HiberbootEnabled = 0`) so Intel Wi-Fi/BT hardware resets
+/// cleanly when shutting down Windows to boot macOS. Requires Administrator privileges.
+pub fn disable_windows_fast_startup() -> Result<String> {
+    if !cfg!(target_os = "windows") {
+        return Ok("Not applicable on non-Windows host.".to_string());
+    }
+    let out = run_hidden_powershell(
+        "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power' -Name HiberbootEnabled -Value 0 -Type DWord -Force",
+    )?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        anyhow::bail!(
+            "Failed to disable Windows Fast Startup (run Studio as Administrator): {}",
+            err
+        );
+    }
+    Ok("Disabled Windows Fast Startup (HiberbootEnabled=0). Do one full power-off (unplug/PSU off for 10s) to clear the Intel Wi-Fi CNVi radio lock before booting macOS.".to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -686,5 +741,6 @@ fn probe_linux(hostname: String, has_avx2: bool, has_avx512: bool) -> Result<Har
         pci_devices,
         acpi_tables_detected: acpi_tables,
         active_usb_ports: Vec::new(),
+        windows_fast_startup_enabled: None,
     })
 }
