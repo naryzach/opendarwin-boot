@@ -658,6 +658,42 @@ async fn cmd_export_drive_file(
 }
 
 #[tauri::command]
+async fn cmd_export_drive_folder(
+    app: AppHandle,
+    device_path: String,
+    partition_number: u32,
+    volume_index: Option<usize>,
+    folder_path: String,
+) -> Result<String, String> {
+    let vol = volume_index.unwrap_or(0);
+    let base_name = PathBuf::from(&folder_path)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty() && s != "/" && s != "\\")
+        .unwrap_or_else(|| "root_export".to_string());
+    let dest = default_workspace_root(&app).join("exports").join(&base_name);
+    let dest_clone = dest.clone();
+    let _ = app.emit(
+        "odb-status",
+        format!("Exporting folder {} -> {}...", folder_path, dest.display()),
+    );
+    let (files, bytes) = tauri::async_runtime::spawn_blocking(move || {
+        odb_flash::export_drive_folder(&device_path, partition_number, vol, &folder_path, &dest_clone)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| e.to_string())?;
+    let msg = format!(
+        "Exported folder ({} files, {} bytes) to {}",
+        files,
+        bytes,
+        dest.display()
+    );
+    let _ = app.emit("odb-status", &msg);
+    Ok(msg)
+}
+
+#[tauri::command]
 async fn cmd_read_drive_file(
     device_path: String,
     partition_number: u32,
@@ -1411,6 +1447,7 @@ pub fn run() {
             cmd_browse_drive,
             cmd_read_drive_file,
             cmd_export_drive_file,
+            cmd_export_drive_folder,
             cmd_edit_boot_config,
             cmd_repair_drive_efi,
             cmd_backup_esp,

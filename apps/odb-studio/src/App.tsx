@@ -1113,6 +1113,24 @@ export default function App() {
     }
   }
 
+  async function runExportFolder(target: string, partNum: number, volIdx: number, folderPath: string) {
+    setBusy(true);
+    try {
+      const msg = await invoke<string>("cmd_export_drive_folder", {
+        devicePath: target,
+        partitionNumber: partNum,
+        volumeIndex: volIdx,
+        folderPath,
+      });
+      setStatusLine(msg);
+    } catch (e) {
+      setStatusLine(`Folder export error: ${String(e)}`);
+      appendLog(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   // Boot Config & Update Modal actions
   async function openBootConfigModal(drive: TargetDriveInfo) {
     setBootModalDrive(drive);
@@ -2528,6 +2546,14 @@ export default function App() {
                       <option value="size">Size</option>
                       <option value="kind">Kind</option>
                     </select>
+                    <button
+                      className="btn sm"
+                      disabled={busy}
+                      title="Recursively export the currently open folder to your PC exports directory"
+                      onClick={() => runExportFolder(explorerTarget, browsePartNum, browseVolIdx, browsePath)}
+                    >
+                      Export Folder to PC
+                    </button>
                     <button
                       className="btn secondary sm"
                       onClick={() => runBrowse(explorerTarget, browsePartNum, browseVolIdx, browsePath)}

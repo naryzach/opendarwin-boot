@@ -651,6 +651,141 @@ pub fn export_drive_file(
     Ok(bytes.len() as u64)
 }
 
+fn sanitize_export_name(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\0'..='\x1f' => '_',
+            _ => c,
+        })
+        .collect()
+}
+
+fn export_apfs_folder_rec<R: Read + Seek>(
+    apfs: &mut ApfsReader<R>,
+    vol: &crate::apfs::ApfsVolumeSummary,
+    apfs_path: &str,
+    dest_dir: &Path,
+    files: &mut usize,
+    bytes: &mut u64,
+    depth: u8,
+) -> Result<()> {
+    const MAX_FILE: usize = 64 * 1024 * 1024;
+    const MAX_TOTAL: u64 = 2 * 1024 * 1024 * 1024;
+    if depth > 12 || *bytes >= MAX_TOTAL {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dest_dir)?;
+    let entries = match apfs.list_dir_by_path(vol, apfs_path) {
+        Ok(e) => e,
+        Err(_) => return Ok(()),
+    };
+    for ent in entries {
+        if *bytes >= MAX_TOTAL {
+            break;
+        }
+        let safe = sanitize_export_name(&ent.name);
+        if safe.is_empty() || safe == "." || safe == ".." {
+            continue;
+        }
+        let child_apfs = if apfs_path == "/" {
+            format!("/{}", ent.name)
+        } else {
+            format!("{}/{}", apfs_path.trim_end_matches('/'), ent.name)
+        };
+        let child_dest = dest_dir.join(&safe);
+        if ent.kind == "dir" {
+            export_apfs_folder_rec(apfs, vol, &child_apfs, &child_dest, files, bytes, depth + 1)?;
+        } else if ent.kind == "file" {
+            if let Ok((_, actual_sz, raw)) = apfs.read_file_bytes_by_path(vol, &child_apfs, MAX_FILE) {
+                if actual_sz <= MAX_FILE as u64 && std::fs::write(&child_dest, &raw).is_ok() {
+                    *files += 1;
+                    *bytes += raw.len() as u64;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn export_fat_folder_rec<T: fatfs::ReadWriteSeek>(
+    dir: &fatfs::Dir<'_, T>,
+    dest_dir: &Path,
+    files: &mut usize,
+    bytes: &mut u64,
+    depth: u8,
+) -> Result<()> {
+    if depth > 12 {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dest_dir)?;
+    for entry in dir.iter().flatten() {
+        let name = entry.file_name();
+        if name.is_empty() || name == "." || name == ".." {
+            continue;
+        }
+        let target = dest_dir.join(sanitize_export_name(&name));
+        if entry.is_dir() {
+            let sub = entry.to_dir();
+            export_fat_folder_rec(&sub, &target, files, bytes, depth + 1)?;
+        } else if entry.is_file() {
+            let mut f = entry.to_file();
+            let mut out = File::create(&target)?;
+            let mut buf = [0u8; 32768];
+            loop {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buf[..n])?;
+                *bytes += n as u64;
+            }
+            *files += 1;
+        }
+    }
+    Ok(())
+}
+
+/// Recursively exports a folder from an APFS macOS volume or FAT32 EFI partition into `dest_dir`.
+/// Returns `(files_copied, total_bytes)`.
+pub fn export_drive_folder(
+    device_path: &str,
+    partition_number: u32,
+    volume_index: usize,
+    folder_path: &str,
+    dest_dir: &Path,
+) -> Result<(usize, u64)> {
+    let (aligned, part_off, part_len, is_apfs) = open_partition_reader(device_path, partition_number)?;
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    if is_apfs {
+        let mut apfs = ApfsReader::open(aligned, part_off)?;
+        let listing = apfs.list_volumes()?;
+        let vol = listing
+            .volumes
+            .get(volume_index)
+            .or_else(|| listing.volumes.first())
+            .cloned()
+            .context("No APFS volumes found")?;
+        export_apfs_folder_rec(&mut apfs, &vol, folder_path, dest_dir, &mut files, &mut bytes, 0)?;
+    } else {
+        let slice = StreamSlice::new(aligned, part_off, part_off + part_len)
+            .context("Failed to slice FAT32 partition bounds")?;
+        let fs = FileSystem::new(slice, FsOptions::new())
+            .context("Failed to mount FAT32 partition")?;
+        let norm = folder_path.trim().trim_matches('/');
+        if norm.is_empty() {
+            export_fat_folder_rec(&fs.root_dir(), dest_dir, &mut files, &mut bytes, 0)?;
+        } else {
+            let dir = fs
+                .root_dir()
+                .open_dir(norm)
+                .with_context(|| format!("Folder '{}' not found on FAT32 partition", folder_path))?;
+            export_fat_folder_rec(&dir, dest_dir, &mut files, &mut bytes, 0)?;
+        }
+    }
+    Ok((files, bytes))
+}
+
 /// Comprehensive read-only diagnostic of all APFS volumes, `/`, `/Users`, and home directories
 /// on a physical macOS drive or raw disk `.img`.
 pub fn diagnose_apfs_drive(device_path: &str, partition_number: u32) -> Result<serde_json::Value> {

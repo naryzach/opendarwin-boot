@@ -10,7 +10,7 @@ pub use backup::{
 };
 pub use efi_manager::{
     browse_drive_filesystem, browse_drive_filesystem_opt, diagnose_apfs_drive, export_drive_file,
-    inspect_esp_filesystem, read_drive_file_preview, update_esp_boot_config,
+    export_drive_folder, inspect_esp_filesystem, read_drive_file_preview, update_esp_boot_config,
     BootConfigEditResult, BootConfigPatch, DriveBrowseResult, EspBootConfigSummary,
 };
 
