@@ -584,7 +584,7 @@ async fn cmd_relaunch_as_admin(app: AppHandle) -> Result<String, String> {
             app.exit(0);
             Ok("Relaunching OpenDarwinBoot Studio as Administrator...".to_string())
         } else {
-            Err("UAC elevation was cancelled or denied.".to_string())
+            Err("UAC elevation was canceled or denied.".to_string())
         }
     }
     #[cfg(not(target_os = "windows"))]
