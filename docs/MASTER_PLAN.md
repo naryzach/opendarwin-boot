@@ -1,7 +1,9 @@
 # OpenDarwinBoot (`opendarwin-boot`) — Master Engineering Plan & Flexible Roadmap
 
 > [!IMPORTANT]
-> **Living & Flexible Plan:** This document and its backing database ([tasks.json](file:///c:/Users/you/Documents/Development/opendarwin-boot/tasks.json) + [track.py](file:///c:/Users/you/Documents/Development/opendarwin-boot/scripts/track.py)) are designed to evolve continuously. Every Long-Term Pillar (`L1`–`L4`), Medium-Term Subplan (`M1.1`–`M4.4`), and Short-Term Goal (`S*`) carries explicit dependencies, kickoff steps, hurdle playbooks, and adjustable timelines that can be shifted, expanded, or reprioritized via CLI as new reverse-engineering findings emerge.
+> **Living & Flexible Plan:** This document and its backing database ([tasks.json](../tasks.json) + [track.py](../scripts/track.py)) are designed to evolve continuously. Every Long-Term Pillar (`L1`–`L4`), Medium-Term Subplan (`M1.1`–`M4.4`), and Short-Term Goal (`S*`) carries explicit dependencies, kickoff steps, hurdle playbooks, and adjustable timelines that can be shifted, expanded, or reprioritized via CLI as new reverse-engineering findings emerge.
+
+> **Reviewed 2026-12-22:** [`STRATEGY_REVIEW.md`](./STRATEGY_REVIEW.md) recommends narrowing this plan. Where the two disagree, the review is newer.
 
 ---
 
@@ -88,7 +90,7 @@ The timeline is anchored at **Project Kickoff (`2026-11-17`)** and organized int
 **Objective:** Inspect any Windows, Linux, or macOS machine without manual user guesswork and produce a deterministic `HardwareProfile.json` + resolved `BuildPlan.json`.
 
 #### Short-Term Goal `S1.1.1` — Deep CPU, PCIe, USB Port-Map & NVMe Enumerator (Weeks 1–2)
-- **How We Will Tackle It:** Expand [odb_probe.py](file:///c:/Users/you/Documents/Development/opendarwin-boot/tools/odb-probe/odb_probe.py) and port its core into a native Rust crate (`crates/odb-probe`) using Windows `CfgMgr32` / `SetupAPI` / `NtQuerySystemInformation` and Linux `sysfs` / `procfs`. Extract exact CPUID leaves (`0x00`–`0x1F`, `0x80000000`–`0x80000021`), core topology (Intel P/E core masks, AMD CCD/CCX layout), PCIe `vendor:device:subsys:rev`, PCIe bridge paths (`\_SB.PCI0.PEG0.PEGP`), BAR sizes, Resizable BAR capability caps, USB controller companion routing, and NVMe namespace/block-size geometry.
+- **How We Will Tackle It:** Expand [odb_probe.py](../tools/odb-probe/odb_probe.py) and port its core into a native Rust crate (`crates/odb-probe`) using Windows `CfgMgr32` / `SetupAPI` / `NtQuerySystemInformation` and Linux `sysfs` / `procfs`. Extract exact CPUID leaves (`0x00`–`0x1F`, `0x80000000`–`0x80000021`), core topology (Intel P/E core masks, AMD CCD/CCX layout), PCIe `vendor:device:subsys:rev`, PCIe bridge paths (`\_SB.PCI0.PEG0.PEGP`), BAR sizes, Resizable BAR capability caps, USB controller companion routing, and NVMe namespace/block-size geometry.
 - **Necessary Components:** Rust toolchain on `Ryan-i9` (`windows-sys`, `raw-cpuid`, `serde`), test profiles from `Ryan-i9` (`i9-9900K` + `Z390` + `RTX 5070 Ti` `10de:2c05`) and `pve` (`Ryzen 5 5500` + `GTX 1660 Ti` `10de:2182`).
 - **Getting It Off the Ground (Day 1):** Initialize the Cargo workspace (`Cargo.toml`) at the repo root on `Ryan-i9` with `crates/odb-probe` and validate its JSON output against `tools/odb-probe/odb_probe.py` on both `Ryan-i9` and `pve`.
 - **Anticipated Hurdles & Mitigations:**
@@ -104,7 +106,7 @@ The timeline is anchored at **Project Kickoff (`2026-11-17`)** and organized int
   - *Mitigation:* Parse AML opcodes directly (matching `SSDTTime` heuristics) to locate PNP0C09 (`_HID` `PNP0C09`), LPC bridge, HPET, RTC, and AWAC devices by hardware ID rather than hardcoded OEM symbol names.
 
 #### Short-Term Goal `S1.1.3` — Declarative Compatibility & Quirk Solver (`odb-solver`) (Weeks 3–5)
-- **How We Will Tackle It:** Build `crates/odb-solver` backed by versioned TOML/JSON rule catalogs (`catalog/cpus.toml`, `catalog/chipsets.toml`, [gpu-catalog.json](file:///c:/Users/you/Documents/Development/opendarwin-boot/drivers/gpu-catalog.json), `catalog/peripherals.toml`). Given a `HardwareProfile.json` and target macOS version (e.g., Monterey 12 through Tahoe 16+), compute:
+- **How We Will Tackle It:** Build `crates/odb-solver` backed by versioned TOML/JSON rule catalogs (`catalog/cpus.toml`, `catalog/chipsets.toml`, [gpu-catalog.json](../drivers/gpu-catalog.json), `catalog/peripherals.toml`). Given a `HardwareProfile.json` and target macOS version (e.g., Monterey 12 through Tahoe 16+), compute:
   1. Target SMBIOS (`iMacPro1,1`, `MacPro7,1`, `iMac20,2`),
   2. Required OpenCore Booter/Kernel/UEFI quirks (e.g., `DevirtualiseMmio`, `SetupVirtualMap`, `RebuildAppleMemoryMap`, `ProvideCurrentCpuInfo`, `AppleXcpmCfgLock`),
   3. Required ACPI hotpatches and kernel patches (AMD Vanilla patches with automatic core-count byte substitution, Intel hybrid `CpuTopologyRebuild`),
@@ -191,7 +193,7 @@ The timeline is anchored at **Project Kickoff (`2026-11-17`)** and organized int
   - *Mitigation:* Use Rufus's proven sequence: clear drive layout (`IOCTL_DISK_DELETE_DRIVE_LAYOUT`), disable automount temporarily or write both Partition 1 and Partition 2 images directly through the locked raw `\\.\PhysicalDriveN` handle at their exact LBA offsets before calling `IOCTL_DISK_UPDATE_PROPERTIES` at the very end!
 
 #### Short-Term Goal `S1.4.2` — OpenDarwinBoot Desktop Studio (`Tauri 2.0` + `Rust` + `React/TypeScript`) (Weeks 8–11)
-- **How We Will Tackle It:** Build a native desktop GUI on `Ryan-i9` (using the same Tauri 2.0 + Rust + `cargo-xwin` / NSIS toolchain already established across your Forgejo repos in [INFRASTRUCTURE.md](file:///c:/Users/you/Documents/Development/INFRASTRUCTURE.md)) with four views:
+- **How We Will Tackle It:** Build a native desktop GUI on `Ryan-i9` (using the same Tauri 2.0 + Rust + `cargo-xwin` / NSIS toolchain already established across your Forgejo repos in `INFRASTRUCTURE.md`) with four views:
   1. **Hardware Scanner:** Live tree of CPU, GPUs, Motherboards, Audio, NICs, Storage, and Compatibility badges (Green = Native/Supported, Blue = OpenDarwin Driver, Amber = Quirk/Patch applied, Red = Action needed).
   2. **OS & Driver Customizer:** Pick macOS version (Monterey → Sequoia/Tahoe), toggle OpenDarwin GPU drivers (`NVDATuring`, etc.), dual-boot mode, or Proxmox/QEMU export.
   3. **USB / VM Image Flasher:** Rufus-style target device selector, live download + write + verification progress bars, and serial/debug log viewer.
@@ -206,7 +208,7 @@ The timeline is anchored at **Project Kickoff (`2026-11-17`)** and organized int
 - **How We Will Tackle It:** Place `OpenDarwinSetup.app` (and CLI `odb-setup`) directly onto the USB drive's EFI/Installer partition so once macOS boots to the desktop:
   1. It verifies loaded kexts (`kmutil showloaded`) and GPU acceleration (`ioreg -l | grep -iE "NVDA|IOAccelerator"`),
   2. Copies the working `EFI/` folder from the USB onto the internal NVMe drive's ESP so the USB stick can be unplugged,
-  3. Installs `NVDATuring.kext` / `OpenDarwinNV.kext` into `/Library/Extensions` + triggers `kmutil install --update-all` + installs userspace Vulkan/MoltenVK ICDs (`/usr/local/share/vulkan/icd.d/`),
+  3. Installs `NVDATuring.kext` / `OpenDarwinNV.kext` into `/Library/Extensions` + triggers `kmutil install --update-all` + installs userspace Vulkan ICDs (`/usr/local/share/vulkan/icd.d/`),
   4. Offers 1-click installation of Homebrew, Xcode CLT, Vulkan tools, and user apps.
 - **Necessary Components:** Universal (`x86_64` + `arm64`) macOS binary built via CI on `mac-mini-m4`.
 - **Getting It Off the Ground:** Write the CLI core of `odb-setup` and test it inside Proxmox VM `210` (`macos-turing-dev`) as soon as Monterey finishes installing!
@@ -219,10 +221,10 @@ The timeline is anchored at **Project Kickoff (`2026-11-17`)** and organized int
 ## 4. Pillar L2: Full Open-Source Driver Stack for All Computers & Peripherals
 
 ### Medium-Term Subplan `M2.1`: NVIDIA Turing (`TU116` / GTX 1660 Ti) Full Bring-Up (`NVDATuring.kext`)
-**Objective:** Take our `NVDATuring.kext` from PCIe BAR probe (`M2`) through GSP RISC-V boot (`M3`), `NVDisplay 3.0` HDMI/DP modesetting (`M4`), GPFIFO/DMA (`M5`), and `NVK`/`MoltenVK` 3D & Compute (`M6`) on Proxmox VM `210`.
+**Objective:** Take our `NVDATuring.kext` from PCIe BAR probe (`M2`) through GSP RISC-V boot (`M3`), `NVDisplay 3.0` HDMI/DP modesetting (`M4`), GPFIFO/DMA (`M5`), and `NVK` 3D & Compute (`M6`) on Proxmox VM `210`.
 
 #### Short-Term Goal `S2.1.1` — `NVDATuringStartup.kext` BAR Mapping, VBIOS/DCB Parser & `nvturing-ctl` (Weeks 3–6)
-- **How We Will Tackle It:** Expand [NVDATuringStartup.cpp](file:///c:/Users/you/Documents/Development/opendarwin-boot/drivers/NVDATuring/NVDATuringStartup.cpp) with:
+- **How We Will Tackle It:** Expand [NVDATuringStartup.cpp](../drivers/NVDATuring/NVDATuringStartup.cpp) with:
   1. VBIOS ROM extraction from `NV_PROM` (`BAR0 + 0x300000`, `1 MB`) with fallback to shadow RAMIN (`BAR0 + 0x700000`),
   2. BIT (`BIOS Information Table`) and DCB 4.1 (`Device Control Block`) parser enumerating all physical HDMI/DP connectors, SOR links, and I2C/AUX ports on the MSI GTX 1660 Ti (`Subsys 1462:3750`),
   3. On-die thermal sensor (`NV_THERM` `0x020400`) and crystal strap (`NV_PEXTDEV_BOOT_0` `0x101000`) reader,
@@ -234,7 +236,7 @@ The timeline is anchored at **Project Kickoff (`2026-11-17`)** and organized int
   - *Mitigation:* Dump the clean VBIOS on `pve` via `pve-vfio-toggle.sh dump-vbios` (or pass `romfile=tu116_1660ti.rom` in QEMU `hostpci0`), and allow `NVDATuringStartup` to read from PCI expansion ROM / RAMIN or embedded firmware resource if `NV_PROM` is unmapped.
 
 #### Short-Term Goal `S2.1.2` — XNU OS Abstraction Layer (`os-interface-xnu.cpp`) & GSP Firmware Boot (`gsp_tu116.bin`) (Weeks 6–10)
-- **How We Will Tackle It:** Implement the 141 `os_*` functions mapped in [OS_INTERFACE_MAP.md](file:///c:/Users/you/Documents/Development/opendarwin-boot/docs/OS_INTERFACE_MAP.md), compile `open-gpu-kernel-modules/src/nvidia/` (`NVRM` + `NVOC` generated headers for `TU102`/`TU116`) into an XNU kernel library, allocate physically contiguous DMA pages via `IOBufferMemoryDescriptor::inTaskWithPhysicalMask` + `IODMACommand::OutputHost64` to construct the 3-level Radix3 page table for `gsp_tu116.bin`, load `acr_ucode_load` and `booter_load-tu116` onto the SEC2 Falcon in High-Secure mode, lock WPR2 at top-of-VRAM, release the GSP RISC-V core from reset, and complete the `cmdq`/`msgq` RPC ring handshake (`NV_VGPU_MSG_EVENT_GSP_INIT_DONE`).
+- **How We Will Tackle It:** Implement the 141 `os_*` functions mapped in [OS_INTERFACE_MAP.md](./OS_INTERFACE_MAP.md), compile `open-gpu-kernel-modules/src/nvidia/` (`NVRM` + `NVOC` generated headers for `TU102`/`TU116`) into an XNU kernel library, allocate physically contiguous DMA pages via `IOBufferMemoryDescriptor::inTaskWithPhysicalMask` + `IODMACommand::OutputHost64` to construct the 3-level Radix3 page table for `gsp_tu116.bin`, load `acr_ucode_load` and `booter_load-tu116` onto the SEC2 Falcon in High-Secure mode, lock WPR2 at top-of-VRAM, release the GSP RISC-V core from reset, and complete the `cmdq`/`msgq` RPC ring handshake (`NV_VGPU_MSG_EVENT_GSP_INIT_DONE`).
 - **Necessary Components:** `open-gpu-kernel-modules` (`560.35.03`), signed `nvidia/tu116/gsp/` blobs from `linux-firmware`, QEMU VFIO MMIO trace harness (`M0.4`).
 - **Getting It Off the Ground:** Build a userland/host compilation harness on `Ryan-i9` / `dev` (`196`) that compiles `src/nvidia/` with `-mkernel -fapple-kext` flags against mock/KDK headers so we resolve all compiler/ABI issues in seconds on `Ryan-i9` before testing inside VM `210`.
 - **Anticipated Hurdles & Mitigations:**
@@ -252,12 +254,12 @@ The timeline is anchored at **Project Kickoff (`2026-11-17`)** and organized int
   - *Mitigation:* Replicate the exact `IORegistry` properties (`IOFBMemorySize`, `IODisplayPrefsKey`, `AAPL,ndrv-dev`) observed in `NVDAResmanWeb.kext` (`NVDA::start` / `NVDA::enableController`).
 
 #### Short-Term Goal `S2.1.4` — GPFIFO Channels, DMA Copy Engine, Mesa `NVK`/`NAK` & Metal Bridge (Weeks 14–18)
-- **How We Will Tackle It:** Allocate `TURING_CHANNEL_GPFIFO_A` (`0xc46f`), `TURING_DMA_COPY_A` (`0xc5b5`), `FERMI_TWOD_A` (`0x902d`), `TURING_A` (`0xc597`), and `TURING_COMPUTE_A` (`0xc5c0`) via NVRM/GSP RPC; expose `NVDATuringUserClient` (`IOUserClient`) for BO allocation, GMMU VA binding, doorbell mapping (`NV_USERMODE`), and pushbuffer submission; port Mesa's `NVK` winsys (`nvk_ws_darwin.c`) + `NAK` (`SM_75`) compiler to macOS userspace (`libvulkan_nvturing.dylib`); and layer `MoltenVK` + `NVDATuringAccelerator` (`IOGraphicsAccelerator2` + `IOSurface` zero-copy) on top.
-- **Necessary Components:** `mesa/src/nouveau` (`nvk`, `nak`), `MoltenVK`, `NVDATuringUserClient`.
+- **How We Will Tackle It:** Allocate `TURING_CHANNEL_GPFIFO_A` (`0xc46f`), `TURING_DMA_COPY_A` (`0xc5b5`), `FERMI_TWOD_A` (`0x902d`), `TURING_A` (`0xc597`), and `TURING_COMPUTE_A` (`0xc5c0`) via NVRM/GSP RPC; expose `NVDATuringUserClient` (`IOUserClient`) for BO allocation, GMMU VA binding, doorbell mapping (`NV_USERMODE`), and pushbuffer submission; port Mesa's `NVK` winsys (`nvk_ws_darwin.c`) + `NAK` (`SM_75`) compiler to macOS userspace (`libvulkan_nvturing.dylib`); and layer a Metal-on-Vulkan driver bundle + `NVDATuringAccelerator` (`IOGraphicsAccelerator2` + `IOSurface` zero-copy) on top.
+- **Necessary Components:** `mesa/src/nouveau` (`nvk`, `nak`), an AIR-to-SPIR-V translator, `NVDATuringUserClient`.
 - **Getting It Off the Ground:** Build `nvturing-test-dma` first to submit a 16-byte `NOP` + semaphore release pushbuffer over `TURING_CHANNEL_GPFIFO_A` (`0xc46f`) and verify the GPU writes the completion value to system memory!
 - **Anticipated Hurdles & Mitigations:**
   - *Hurdle:* Apple's private `IOAcceleratorFamily2` C++ vtables (`IOGraphicsAccelerator2`, `IOAccelDevice2`, `IOAccelShared2`) are undocumented.
-  - *Mitigation:* Decouple 3D/Compute execution (`NVK` + `MoltenVK` talking directly to our own clean `NVDATuringUserClient`!) from `IOAcceleratorFamily2`, and use our `llvm-nm`/Ghidra dump of `GeForceWeb.kext` (`nvAccelerator`, `nvSharedUserClient`) to implement only the exact `IOAcceleratorFamily2` vtable slots needed for `IOSurface` sharing and `WindowServer` acceleration.
+  - *Mitigation:* Decouple 3D/Compute execution (`NVK` talking directly to our own clean `NVDATuringUserClient`!) from `IOAcceleratorFamily2`, and use our `llvm-nm`/Ghidra dump of `GeForceWeb.kext` (`nvAccelerator`, `nvSharedUserClient`) to implement only the exact `IOAcceleratorFamily2` vtable slots needed for `IOSurface` sharing and `WindowServer` acceleration.
 
 ---
 
@@ -266,7 +268,7 @@ The timeline is anchored at **Project Kickoff (`2026-11-17`)** and organized int
 
 #### Short-Term Goal `S2.2.1` — Multi-Architecture GSP Dispatcher & `NVDisplay 4.0` Port (Weeks 16–22)
 - **How We Will Tackle It:** Enable `GA102`/`GA104`/`AD102`/`AD104` HAL modules in our XNU `NVRM` build, bundle per-architecture GSP firmware (`gsp_tu10x.bin`, `gsp_ga10x.bin`, `gsp_ad10x.bin`), and enable `NVDisplay 4.0` (`0xc67d` / `0xc77d`) in `NVKMS`.
-- **Necessary Components:** Upstream `open-gpu-kernel-modules` (`560+` / `570+` tags adding Blackwell `GB20x` support) and [gpu-catalog.json](file:///c:/Users/you/Documents/Development/opendarwin-boot/drivers/gpu-catalog.json).
+- **Necessary Components:** Upstream `open-gpu-kernel-modules` (`560+` / `570+` tags adding Blackwell `GB20x` support) and [gpu-catalog.json](../drivers/gpu-catalog.json).
 - **Getting It Off the Ground:** Add table-driven PCI ID matching and firmware selection in `NVDATuringStartup` (renaming the multi-arch kext target to `OpenDarwinNV.kext` while keeping `NVDATuring.kext` alias).
 - **Anticipated Hurdles & Mitigations:**
   - *Hurdle:* `gsp_ga10x.bin` and `gsp_ad10x.bin` exceed 45–60 MB, which is too large to embed directly inside the `.kext` binary's Mach-O `__DATA` segment (`kmutil` limits kext segment sizes).
@@ -464,7 +466,7 @@ The timeline is anchored at **Project Kickoff (`2026-11-17`)** and organized int
 
 #### Short-Term Goal `S4.4.1` — Forgejo CI + Proxmox Snapshot Verification Harness (Weeks 20–24)
 - **How We Will Tackle It:** Create `.forgejo/workflows/ci.yml` that runs Rust/C++ builds and `ocvalidate` on `dev` LXC `196` and `mac-mini-m4`, and an optional hardware-in-the-loop job that reverts VM `210` on `pve` to `@clean-monterey-kdk`, SCPs the newly built `NVDATuring.kext` into the VM, loads it via `kmutil load`, captures 15 seconds of `/var/run/qemu-server/210.serial0` + `nvturing-ctl info`, and verifies zero kernel panics.
-- **Necessary Components:** Forgejo runners (`ct196-host` and `m4-mac-mini` documented in [INFRASTRUCTURE.md](file:///c:/Users/you/Documents/Development/INFRASTRUCTURE.md)) + VM `210` snapshot.
+- **Necessary Components:** Forgejo runners (`ct196-host` and `m4-mac-mini` documented in `INFRASTRUCTURE.md`) + VM `210` snapshot.
 - **Getting It Off the Ground:** Set up `.forgejo/workflows/ci.yml` for our Rust workspace (`odb-probe`, `odb-solver`, `odb-fetch`, `odb-synth`, `odb-macho`, `odb-kc`) on `Ryan-i9` right away so every push is tested!
 - **Anticipated Hurdles & Mitigations:**
   - *Hurdle:* `mac-mini-m4` has ~16 GB free disk space.
@@ -478,11 +480,11 @@ While Proxmox VM `210` finishes writing macOS Monterey to `Macintosh HD`, we can
 
 1. **Workspace Bootstrap (`Cargo.toml`):** Create the multi-crate Rust workspace on `Ryan-i9`:
    - `crates/odb-probe` — Native Windows/Linux hardware profiler (`CPUID`, `PCIe`, raw `ACPI` `DSDT`/`SSDT` dumper, `SMBIOS`, `EDID`)
-   - `crates/odb-solver` — Compatibility & OpenCore/Driver quirk rule engine consuming `HardwareProfile.json` + [gpu-catalog.json](file:///c:/Users/you/Documents/Development/opendarwin-boot/drivers/gpu-catalog.json)
+   - `crates/odb-solver` — Compatibility & OpenCore/Driver quirk rule engine consuming `HardwareProfile.json` + [gpu-catalog.json](../drivers/gpu-catalog.json)
    - `crates/odb-fetch` — Zero-Mac Apple `osrecovery` + `swscan` downloader & chunklist/DMG verifier
    - `crates/odb-synth` — Programmatic ACPI AML SSDT generator + `config.plist` compiler + `ocvalidate` runner
    - `crates/odb-flash` — Rufus-inspired GPT + FAT32/HFS+ raw disk & VM `.img` writer
    - `crates/odb-macho` & `crates/odb-kc` — Mach-O binary relinker, vtable diffing & `.kc` kernel collection inspector
    - `crates/odb-cli` — Unified command-line interface tying all modules together
 2. **Standalone `NVDATuring` VBIOS & Register Harness (`drivers/NVDATuring/tests/`):** Build the userland VBIOS BIT/DCB 4.1 parser and `os-interface-xnu` compile-check harness on `Ryan-i9` so `M2` and `M3` code is tested locally before deployment to VM `210`.
-3. **Flexible CLI Tracker Upgrade ([scripts/track.py](file:///c:/Users/you/Documents/Development/opendarwin-boot/scripts/track.py)):** Upgrade `tasks.json` and `scripts/track.py` to track all 4 Pillars (`L1`–`L4`), 16 Medium-Term Subplans (`M1.1`–`M4.4`), and Short-Term Goals (`S*`), with dynamic timeline shifting (`track.py schedule`), task addition (`track.py add-task`), and hurdle logging (`track.py hurdle`).
+3. **Flexible CLI Tracker Upgrade ([scripts/track.py](../scripts/track.py)):** Upgrade `tasks.json` and `scripts/track.py` to track all 4 Pillars (`L1`–`L4`), 16 Medium-Term Subplans (`M1.1`–`M4.4`), and Short-Term Goals (`S*`), with dynamic timeline shifting (`track.py schedule`), task addition (`track.py add-task`), and hurdle logging (`track.py hurdle`).

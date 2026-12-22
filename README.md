@@ -2,7 +2,9 @@
 
 **Open-Source macOS GPU Driver Stack (`NVDATuring.kext` for GTX 1660 Ti / `TU116` & Beyond) and Universal Hardware-Profiling, Driver-Building, and Boot-Disk Platform**
 
-> **Proximate Goal:** Bring up a clean-room, open-source macOS XNU/IOKit kernel driver and graphics stack for the **NVIDIA GeForce GTX 1660 Ti (`TU116`)** on Proxmox (`pve`) via VFIO passthrough, targeting **macOS Monterey (12.7.x)**.
+> **Where things stand (2026-12-22):** the boot-drive app is at v0.5.4 and is used from Windows. The NVIDIA driver work runs on a different card from the one below: an RTX 5070 Ti on bare-metal macOS 13.7.8, on the unmerged branch `feat/opendarwin-nv-iofb-extended-desktop-v0.3.6`. Read [`docs/STRATEGY_REVIEW.md`](./docs/STRATEGY_REVIEW.md) before planning new work.
+>
+> **Original Proximate Goal:** Bring up a clean-room, open-source macOS XNU/IOKit kernel driver and graphics stack for the **NVIDIA GeForce GTX 1660 Ti (`TU116`)** on Proxmox (`pve`) via VFIO passthrough, targeting **macOS Monterey (12.7.x)**.
 >
 > **Long-Term Goal:** Generalize what we learn into a multi-GPU open-source macOS driver suite and a cross-platform desktop app (**OpenDarwinBoot**) that profiles any PC's hardware, fetches the base macOS installer directly from Apple (no Mac required), builds/bundles custom OpenCore configs and drivers, flashes a bootable USB/disk (drawing on **OpenCore** and **Rufus**), and automates post-boot driver & software installation inside macOS.
 
@@ -29,7 +31,7 @@ However, **Turing is uniquely positioned** to unlock modern NVIDIA GPUs on macOS
 |                               macOS Userspace                                     |
 |  +---------------------------+    +--------------------------------------------+  |
 |  |       WindowServer        |    | Metal / Vulkan Apps                        |  |
-|  | (CoreGraphics / SkyLight) |    | (MoltenVK / NVK-macOS Bridge / MTL Shim)   |  |
+|  | (CoreGraphics / SkyLight) |    | (NVK for Vulkan; Metal-on-Vulkan bundle)   |  |
 |  +-------------+-------------+    +----------------------+---------------------+  |
 +----------------|-----------------------------------------|------------------------+
                  | IOFramebuffer UserClient                | IOAcceleratorFamily2 /
@@ -92,6 +94,7 @@ opendarwin-boot/
 ├── docs/
 │   ├── ARCHITECTURE.md              # Technical spec for NVDATuring.kext (BARs, GSP, IOKit, NVK/Metal)
 │   ├── PLATFORM_ARCHITECTURE.md     # Universal OpenDarwinBoot platform spec (Probe, Build, Flash, Post-Boot)
+│   ├── STRATEGY_REVIEW.md           # December 2026 review: what to focus on, park and fix
 │   ├── PROXMOX_TESTBED.md           # Proxmox VFIO toggle, OpenCore Monterey VM & LLDB/serial debug guide
 │   └── RE_CORPUS_AND_TOOLS.md       # Clean-room reference sources, Web Driver RE & Ghidra/radare2 workflows
 └── scripts/

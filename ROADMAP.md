@@ -18,7 +18,7 @@ This roadmap unifies two sequential, tightly coupled tracks:
 | **M3** | **XNU OS Abstraction Layer & GSP Firmware Boot** | **Weeks 8–11** | Port of `os-interface.h` to XNU (`os-interface-xnu.cpp`) + `gsp_tu116.bin` RISC-V GSP boot via `booter_load` | TU116 GSP boots `gsp_tu116.bin` to `GSP_INIT_DONE` RPC message; clocks, thermals, and VRAM controller initialized |
 | **M4** | **Display Engine (`NVDisplay 3.0`) & `IOFramebuffer`** | **Weeks 12–15** | `NVDATuringFramebuffer.kext` + `nvidia-modeset` (NVKMS) port driving physical HDMI/DP outputs & BAR1 scanout | macOS `WindowServer` boots to desktop on physical HDMI/DP monitor (or BAR1 framebuffer) with mode switching & hardware cursor |
 | **M5** | **GPFIFO Channels, DMA Copy Engine & 2D Acceleration** | **Weeks 16–18** | `NVDATuringAccelerator.kext` + `IOUserClient` allocating `TURING_CHANNEL_GPFIFO_A` (`0xc46f`) & Copy Engine (`0xc5b5`) | Userland tool & WindowServer submit pushbuffers via GPFIFO; async Sysmem/VRAM DMA blits (>8 GB/s PCIe, >100 GB/s VRAM) pass |
-| **M6** | **3D / Compute Pipeline (`TURING_A`) & Metal/Vulkan Bridge** | **Weeks 19–20+** | Userspace driver bridge (`NVK` + `NAK` + `MoltenVK` over `NVDATuringUserClient` / `GeForceMTLDriver` evaluation) | Triangle render + compute shader dispatch executing on all 24 TU116 SMs from macOS userspace |
+| **M6** | **3D / Compute Pipeline (`TURING_A`) & Metal/Vulkan Bridge** | **Weeks 19–20+** | Userspace driver bridge (`NVK` + `NAK` + a Metal-on-Vulkan layer over `NVDATuringUserClient` / `GeForceMTLDriver` evaluation) | Triangle render + compute shader dispatch executing on all 24 TU116 SMs from macOS userspace |
 
 ### Track 2: Multi-GPU Expansion & Universal OpenDarwinBoot Platform
 

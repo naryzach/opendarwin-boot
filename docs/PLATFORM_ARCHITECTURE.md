@@ -74,5 +74,5 @@ Driven by `HardwareProfile.json` and drawing on **OpenCore** (`OpenCorePkg` + `o
 ### 2.5 Post-Boot macOS Companion (`odb-setup`, `M11`)
 Once booted into macOS:
 - Inspects `ioreg` and `kmutil`/`kextstat` to verify hardware bindings against `HardwareProfile.json`.
-- Installs or updates open-source GPU kexts (`NVDATuring.kext`) and userspace ICDs (`libvulkan_nvturing.dylib`, `MoltenVK`), handles SIP/KDK/auxiliary kext collection steps cleanly, and optionally copies the synthesized `EFI` onto the internal boot drive's ESP.
-- Provides a curated 1-click post-install software manager (Homebrew, Xcode Command Line Tools, Vulkan SDK / MoltenVK diagnostics, `nvturing-ctl`, and productivity utilities).
+- Installs or updates open-source GPU kexts (`NVDATuring.kext`) and userspace ICDs (`libvulkan_nvturing.dylib`), handles SIP/KDK/auxiliary kext collection steps cleanly, and optionally copies the synthesized `EFI` onto the internal boot drive's ESP.
+- Provides a curated 1-click post-install software manager (Homebrew, Xcode Command Line Tools, Vulkan SDK diagnostics, `nvturing-ctl`, and productivity utilities).
