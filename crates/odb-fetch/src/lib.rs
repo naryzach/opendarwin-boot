@@ -124,7 +124,7 @@ pub const RECOVERY_CATALOG: &[MacRecoveryBoard] = &[
     },
     MacRecoveryBoard {
         os_slug: "tahoe",
-        display_name: "macOS Tahoe (16+)",
+        display_name: "macOS Tahoe (26)",
         board_id: "Mac-CFF7D910A743CAAF",
         mlb: "00000000000000000",
         os_type: "latest",
@@ -218,7 +218,13 @@ pub fn resolve_recovery_assets(os_slug: &str) -> Result<RecoveryAssetsInfo> {
     })
 }
 
-fn download_apple_asset(url: &str, token: &str, dest: &Path) -> Result<u64> {
+/// Download to `dest`, reporting `(bytes so far, total bytes)`. The total is 0 if Apple didn't say.
+fn download_apple_asset(
+    url: &str,
+    token: &str,
+    dest: &Path,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<u64> {
     let resp = ureq::get(url)
         .set("User-Agent", "InternetRecovery/1.0")
         .set("Connection", "close")
@@ -226,6 +232,7 @@ fn download_apple_asset(url: &str, token: &str, dest: &Path) -> Result<u64> {
         .call()
         .with_context(|| format!("Failed to GET {}", url))?;
 
+    let expected: u64 = resp.header("Content-Length").and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut reader = resp.into_reader();
     let mut file = File::create(dest)?;
     let mut buf = vec![0u8; 256 * 1024];
@@ -237,6 +244,7 @@ fn download_apple_asset(url: &str, token: &str, dest: &Path) -> Result<u64> {
         }
         file.write_all(&buf[..n])?;
         total += n as u64;
+        on_progress(total, expected);
     }
     file.flush()?;
     Ok(total)
@@ -321,21 +329,50 @@ pub fn verify_dmg_with_chunklist(dmg_path: &Path, chunklist_path: &Path) -> Resu
 }
 
 pub fn fetch_and_verify_recovery(os_slug: &str, out_dir: &Path) -> Result<DownloadSummary> {
+    fetch_and_verify_recovery_with(os_slug, out_dir, &mut |_, _| {})
+}
+
+/// Download a macOS Recovery image and check it against Apple's list of checksums.
+///
+/// An image from an earlier run is reused if it matches the current list. A new one only takes its
+/// place once it has been checked, so `out_dir` never holds an incomplete or mismatched image.
+pub fn fetch_and_verify_recovery_with(
+    os_slug: &str,
+    out_dir: &Path,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<DownloadSummary> {
     std::fs::create_dir_all(out_dir)?;
     let info = resolve_recovery_assets(os_slug)?;
 
     let dmg_path: PathBuf = out_dir.join("BaseSystem.dmg");
     let cnk_path: PathBuf = out_dir.join("BaseSystem.chunklist");
+    let new_dmg = out_dir.join("BaseSystem.dmg.partial");
+    let new_cnk = out_dir.join("BaseSystem.chunklist.partial");
 
-    download_apple_asset(&info.chunklist_url, &info.chunklist_token, &cnk_path)?;
-    let dmg_bytes = download_apple_asset(&info.asset_url, &info.asset_token, &dmg_path)?;
-    let verified_chunks = verify_dmg_with_chunklist(&dmg_path, &cnk_path)?;
+    let result = (|| -> Result<usize> {
+        download_apple_asset(&info.chunklist_url, &info.chunklist_token, &new_cnk, &mut |_, _| {})?;
+        if dmg_path.exists() {
+            if let Ok(chunks) = verify_dmg_with_chunklist(&dmg_path, &new_cnk) {
+                std::fs::rename(&new_cnk, &cnk_path)?;
+                return Ok(chunks);
+            }
+        }
+        download_apple_asset(&info.asset_url, &info.asset_token, &new_dmg, on_progress)?;
+        let chunks = verify_dmg_with_chunklist(&new_dmg, &new_cnk)?;
+        std::fs::rename(&new_dmg, &dmg_path)?;
+        std::fs::rename(&new_cnk, &cnk_path)?;
+        Ok(chunks)
+    })();
+    // These get copied into the boot image along with everything else in the folder
+    let _ = std::fs::remove_file(&new_dmg);
+    let _ = std::fs::remove_file(&new_cnk);
+    let verified_chunks = result?;
 
     Ok(DownloadSummary {
         os_slug: info.os_slug,
+        dmg_bytes: std::fs::metadata(&dmg_path)?.len(),
         dmg_path: dmg_path.display().to_string(),
         chunklist_path: cnk_path.display().to_string(),
-        dmg_bytes,
         verified_chunks,
     })
 }

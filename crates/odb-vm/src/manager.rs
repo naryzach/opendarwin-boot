@@ -287,7 +287,8 @@ pub fn create_managed_vm(workspace_root: &Path, req: &CreateVmRequest) -> Result
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' })
         .collect();
-    let id = if slug.is_empty() { "macos-vm".to_string() } else { slug };
+    let mut vms = load_vm_registry(workspace_root)?;
+    let id = unused_vm_id(&slug, &vms, &workspace_root.join("vms"));
     let vm_dir = workspace_root.join("vms").join(&id);
     std::fs::create_dir_all(&vm_dir)?;
 
@@ -333,8 +334,7 @@ pub fn create_managed_vm(workspace_root: &Path, req: &CreateVmRequest) -> Result
         p
     };
 
-    let mut vms = load_vm_registry(workspace_root)?;
-    let ssh_port = 10022 + (vms.len() as u16);
+    let ssh_port = (10022..u16::MAX).find(|p| vms.iter().all(|vm| vm.ssh_port != *p)).unwrap_or(10022);
 
     let status_note = if arch == "arm64" && req.existing_disk_path.is_none() {
         "ARM64 VM disk created; restore a macOS 14–27 IPSW into this folder with reims-restore or import an existing disk.".to_string()
@@ -371,10 +371,20 @@ pub fn create_managed_vm(workspace_root: &Path, req: &CreateVmRequest) -> Result
         status_note,
     };
 
-    vms.retain(|x| x.id != vm.id);
     vms.push(vm.clone());
     save_vm_registry(workspace_root, &vms)?;
     Ok(vm)
+}
+
+/// An id no other VM uses. Two VMs with one id would share a disk, and deleting either would
+/// delete both.
+fn unused_vm_id(slug: &str, vms: &[ManagedVm], vms_dir: &Path) -> String {
+    let base = if slug.is_empty() { "macos-vm" } else { slug };
+    let taken = |id: &str| vms.iter().any(|vm| vm.id == id) || vms_dir.join(id).exists();
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..).map(|n| format!("{}-{}", base, n)).find(|id| !taken(id)).unwrap_or_default()
 }
 
 /// Launch a managed macOS VM natively with a desktop GUI window (no Linux / WSL required!).
@@ -664,7 +674,8 @@ pub fn delete_managed_vm(workspace_root: &Path, vm_id: &str, delete_files: bool)
         vms.remove(pos);
         save_vm_registry(workspace_root, &vms)?;
         if delete_files && dir.exists() && dir.starts_with(workspace_root.join("vms")) {
-            let _ = std::fs::remove_dir_all(dir);
+            std::fs::remove_dir_all(&dir)
+                .with_context(|| format!("The VM was removed from the list, but {} couldn't be deleted", dir.display()))?;
         }
     }
     Ok(())
@@ -893,7 +904,6 @@ pub fn inject_reims_vgpu_x86_kexts_into_efi(
     let kext_src_dir = [
         workspace_root.join("runtime/kexts-x86_64"),
         home.join("reims-vgpu/guest/prebuilt"),
-        PathBuf::from(r"C:\Users\you\reims-vgpu\guest\prebuilt"),
     ]
     .into_iter()
     .find(|p| p.join("ReimsGraphics.kext").exists())
@@ -983,6 +993,41 @@ pub fn read_vm_logs(workspace_root: &Path, vm_id: &str) -> Result<VmLogSnapshot>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vms_with_the_same_name_do_not_share_a_disk() {
+        let tmp = std::env::temp_dir().join(format!("odb_vm_names_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        // An existing (empty) disk keeps this test from running qemu-img
+        let disk = tmp.join("shared.img");
+        std::fs::write(&disk, b"").unwrap();
+        let req = CreateVmRequest {
+            name: "macOS Sonoma".to_string(),
+            macos_version: "sonoma-14".to_string(),
+            arch: "x86_64".to_string(),
+            gpu_mode: "vmware-svga".to_string(),
+            cpu_cores: 4,
+            memory_mb: 8192,
+            disk_gb: 32,
+            resolution: String::new(),
+            boot_img_path: None,
+            existing_disk_path: Some(disk.display().to_string()),
+            existing_aux_path: None,
+            existing_cpio_path: None,
+            existing_ecid: None,
+        };
+        let first = create_managed_vm(&tmp, &req).unwrap();
+        let second = create_managed_vm(&tmp, &req).unwrap();
+        assert_ne!(first.id, second.id);
+        assert_ne!(first.vm_dir, second.vm_dir);
+        assert_ne!(first.ssh_port, second.ssh_port);
+
+        delete_managed_vm(&tmp, &first.id, true).unwrap();
+        assert!(!Path::new(&first.vm_dir).exists());
+        assert!(Path::new(&second.vm_dir).exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn test_managed_vm_registry_roundtrip_and_auto_import() {

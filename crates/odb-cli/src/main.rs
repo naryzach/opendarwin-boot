@@ -109,6 +109,9 @@ enum Commands {
         device: String,
         #[arg(short, long, default_value = "build/efi_out")]
         efi_dir: PathBuf,
+        /// Stop unless the drive has this fingerprint (see list-drives), in case drive numbers changed
+        #[arg(long)]
+        expect: Option<String>,
     },
     /// Create a full read-only backup of a drive's EFI System Partition (Clover, OpenCore, or Apple EFI)
     BackupEsp {
@@ -123,6 +126,27 @@ enum Commands {
         device: String,
         #[arg(short, long)]
         backup_dir: PathBuf,
+        /// Stop unless the drive has this fingerprint (see list-drives), in case drive numbers changed
+        #[arg(long)]
+        expect: Option<String>,
+    },
+    /// List whole-disk snapshots saved by backup-macos
+    ListSnapshots {
+        #[arg(short, long, default_value = "build/backups")]
+        backup_root: PathBuf,
+    },
+    /// Write a whole-disk snapshot back onto a non-system drive (ERASES ALL DATA on that drive)
+    RestoreDisk {
+        #[arg(short, long)]
+        device: String,
+        #[arg(short, long)]
+        snapshot: PathBuf,
+        /// Fingerprint of the drive to overwrite (see list-drives). Required, because this erases it
+        #[arg(long)]
+        expect: String,
+        /// Don't read the drive back afterwards to check it
+        #[arg(long, default_value_t = false)]
+        skip_verify: bool,
     },
     /// Back up macOS user home data & configs (mode=user_data) or raw ESP/disk snapshot (mode=raw_esp|raw_disk)
     BackupMacos {
@@ -154,6 +178,9 @@ enum Commands {
         device: String,
         #[arg(long, default_value_t = false, help = "Explicitly allow raw flashing a non-USB non-system macOS drive (ERASES ALL DATA)")]
         allow_macos_drive: bool,
+        /// Stop unless the drive has this fingerprint (see list-drives), in case drive numbers changed
+        #[arg(long)]
+        expect: Option<String>,
     },
     /// Inspect a Mach-O binary or Apple KernelCollection (.kc MH_FILESET)
     InspectMacho {
@@ -300,17 +327,25 @@ fn main() -> Result<()> {
                 odb_probe::probe_host()?
             };
             let fw_dir = output_dir.join("firmware_tables");
-            let fw_summary = odb_probe::dump_firmware_tables(&fw_dir).ok();
-            let lpc_scope = fw_summary
-                .as_ref()
-                .and_then(|s| s.dsdt_detected_lpc_scope.as_deref());
+            if let Err(e) = odb_probe::dump_firmware_tables(&fw_dir) {
+                eprintln!("[!] Couldn't save this computer's firmware tables: {:#}", e);
+            }
             let plan = odb_solver::solve_build_plan(&prof, Some(&catalog), &macos)?;
             let summary = odb_synth::synthesize_efi_bundle(
                 &plan,
-                lpc_scope,
                 &output_dir,
                 cache_dir.as_deref(),
+                None,
             )?;
+            for blocker in &plan.readiness.blockers {
+                eprintln!("[!] macOS won't start: {}", blocker);
+            }
+            for part in &summary.missing {
+                eprintln!("[!] Left out {}: {}", part.name, part.reason);
+            }
+            for note in plan.readiness.cautions.iter().chain(&plan.warnings_and_actions).chain(&summary.warnings) {
+                eprintln!("[!] {}", note);
+            }
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
         Commands::RecoveryCatalog => {
@@ -358,16 +393,34 @@ fn main() -> Result<()> {
             let res = odb_flash::diagnose_apfs_drive(&device, partition)?;
             println!("{}", serde_json::to_string_pretty(&res)?);
         }
-        Commands::InstallEfi { device, efi_dir } => {
-            let res = odb_flash::install_efi_to_esp(&device, &efi_dir)?;
+        Commands::InstallEfi { device, efi_dir, expect } => {
+            let res = odb_flash::install_efi_to_esp(&device, &efi_dir, expect.as_deref())?;
             println!("{}", serde_json::to_string_pretty(&res)?);
         }
         Commands::BackupEsp { device, backup_root } => {
             let res = odb_flash::backup_esp_bootloader(&device, &backup_root)?;
             println!("{}", serde_json::to_string_pretty(&res)?);
         }
-        Commands::RestoreEsp { device, backup_dir } => {
-            let res = odb_flash::restore_esp_bootloader(&device, &backup_dir)?;
+        Commands::RestoreEsp { device, backup_dir, expect } => {
+            let res = odb_flash::restore_esp_bootloader(&device, &backup_dir, expect.as_deref())?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::ListSnapshots { backup_root } => {
+            let res = odb_flash::list_disk_snapshots(&backup_root)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::RestoreDisk {
+            device,
+            snapshot,
+            expect,
+            skip_verify,
+        } => {
+            if expect.trim().is_empty() {
+                anyhow::bail!("--expect can't be empty. Copy the drive's fingerprint from list-drives.");
+            }
+            let res = odb_flash::restore_disk_snapshot(&device, &snapshot, Some(&expect), !skip_verify, |msg| {
+                eprintln!("[restore] {}", msg);
+            })?;
             println!("{}", serde_json::to_string_pretty(&res)?);
         }
         Commands::BackupMacos {
@@ -400,14 +453,16 @@ fn main() -> Result<()> {
             image,
             device,
             allow_macos_drive,
+            expect,
         } => {
             let summary = odb_flash::flash_image_to_drive(
                 &image,
                 &device,
                 allow_macos_drive,
-                |done, total| {
-                    let pct = if total > 0 { (done * 100) / total } else { 100 };
-                    eprintln!("[*] Flashing {}: {}% ({}/{})", device, pct, done, total);
+                expect.as_deref(),
+                |phase, done, total| {
+                    let pct = (done * 100).checked_div(total).unwrap_or(100);
+                    eprintln!("[*] {:?} {}: {}% ({}/{})", phase, device, pct, done, total);
                 },
             )?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
