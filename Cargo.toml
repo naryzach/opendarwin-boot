@@ -19,7 +19,7 @@ exclude = [
 version = "0.5.4"
 edition = "2021"
 license = "MIT OR GPL-2.0-only"
-repository = "https://github.com/naryzach/opendarwin-boot"
+repository = "https://git.naryzach.com/user/opendarwin-boot"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }

@@ -3,7 +3,7 @@
 > **Last Updated:** 2026-11-24
 > **Current Active Focus:** **M4.2 (Proxmox Monterey PoC), M1.1-M1.2 (odb-probe/fetch) & M2.1 (NVDATuring.kext)**
 > **Master Plan Reference:** [`docs/MASTER_PLAN.md`](./docs/MASTER_PLAN.md)
-> **Repository URL:** `https://github.com/naryzach/opendarwin-boot`
+> **Repository URL:** `https://git.naryzach.com/user/opendarwin-boot`
 
 ---
 
@@ -280,7 +280,7 @@ python scripts/track.py hurdle S2.1.2 --issue "WPR2 alignment" --mitigation "Mat
 - Created initial repository on Forgejo targeting NVIDIA GeForce GTX 1660 Ti (`TU116`, `10de:2182`) on Proxmox host `pve` (`<pve-ip>`).
 
 ### 2026-11-17 — Rebranded to OpenDarwinBoot, Completed WebDriver RE & Launched Monterey VM 210
-- Renamed Forgejo repository to `opendarwin-boot` (`https://github.com/naryzach/opendarwin-boot`).
+- Renamed Forgejo repository to `opendarwin-boot` (`https://git.naryzach.com/user/opendarwin-boot`).
 - Completed `S3.1.1`-`S3.1.3`: fetched upstream reference corpus (`open-gpu-kernel-modules` `560.35.03`, `open-gpu-doc`, `IOGraphics`, `IOPCIFamily`, `mesa/nouveau`, `OpenCorePkg`), unpacked `WebDriver-387.10.10.10.40.140.pkg`, and authored `docs/OS_INTERFACE_MAP.md`.
 - Provisioned Proxmox VM `210` (`macos-turing-dev`) using zero-Mac `macrecovery` Monterey recovery image and started macOS Monterey installation onto `Macintosh HD` (`virtio0`).
 - Expanded master plan (`docs/MASTER_PLAN.md`, `tasks.json`, `scripts/track.py`) to 4 Long-Term Pillars (`L1`-`L4`), 16 Medium-Term Subplans (`M1.1`-`M4.4`), and 34 Short-Term Engineering Goals (`S*`) with flexible timeline tracking, kickoff steps, and hurdle/mitigation playbooks.

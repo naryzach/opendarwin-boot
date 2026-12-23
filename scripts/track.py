@@ -64,7 +64,7 @@ def render_progress_md(data: dict[str, Any]) -> None:
         f"> **Last Updated:** {data['last_updated']}",
         f"> **Current Active Focus:** **{data['active_milestone']}**",
         f"> **Master Plan Reference:** [`docs/MASTER_PLAN.md`](./docs/MASTER_PLAN.md)",
-        f"> **Repository URL:** `https://github.com/naryzach/opendarwin-boot`",
+        f"> **Repository URL:** `https://git.naryzach.com/user/opendarwin-boot`",
         "",
         "---",
         "",
