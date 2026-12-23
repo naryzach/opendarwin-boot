@@ -1445,7 +1445,8 @@ mod tests {
 
     #[test]
     fn every_download_can_be_checked() {
-        let source = include_str!("lib.rs");
+        // Only the code above this module, because the text searched for would find itself
+        let source = include_str!("lib.rs").split("mod tests {").next().unwrap();
         let urls: Vec<&str> = source.split('"').filter(|s| s.starts_with("https://github.com/")).collect();
         assert!(urls.len() > 25, "{}", urls.len());
         for url in urls {
