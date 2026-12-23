@@ -52,17 +52,37 @@ pub fn check_fingerprint(drive: &TargetDriveInfo, expected: Option<&str>) -> Res
 
 /// Find a connected drive by its device path.
 pub fn find_drive(device_path: &str) -> Result<TargetDriveInfo> {
-    list_target_drives()?
-        .into_iter()
+    find_in(&list_target_drives()?, device_path).cloned()
+}
+
+fn find_in<'a>(drives: &'a [TargetDriveInfo], device_path: &str) -> Result<&'a TargetDriveInfo> {
+    drives
+        .iter()
         .find(|d| d.device_path.eq_ignore_ascii_case(device_path))
         .with_context(|| format!("Drive '{}' not found. Refresh the drive list.", device_path))
 }
 
 /// Find a drive that is about to be written to, making sure it is still the one the user confirmed.
 pub fn find_confirmed_drive(device_path: &str, expected: Option<&str>) -> Result<TargetDriveInfo> {
-    let drive = find_drive(device_path)?;
-    check_fingerprint(&drive, expected)?;
-    Ok(drive)
+    confirm_drive(list_target_drives()?, device_path, expected)
+}
+
+fn confirm_drive(
+    drives: Vec<TargetDriveInfo>,
+    device_path: &str,
+    expected: Option<&str>,
+) -> Result<TargetDriveInfo> {
+    let drive = find_in(&drives, device_path)?;
+    check_fingerprint(drive, expected)?;
+    // Without a fingerprint the caller named the device itself, so there's nothing to mix up
+    let confirmed = expected.is_some_and(|e| !e.trim().is_empty());
+    if confirmed && drives.iter().filter(|d| d.fingerprint == drive.fingerprint).count() > 1 {
+        bail!(
+            "SAFETY STOP: more than one connected drive reports the same model, size and serial number as {}, so the one you chose can't be told apart. Unplug the others, refresh the drive list and choose again. Nothing was written.",
+            describe(drive)
+        );
+    }
+    Ok(drive.clone())
 }
 
 /// Drive letter of a Windows path such as `D:\x` or `\\?\D:\x`.
@@ -135,7 +155,7 @@ pub fn available_space(path: &Path) -> Option<u64> {
 #[cfg(not(target_os = "windows"))]
 pub fn available_space(path: &Path) -> Option<u64> {
     let dir = existing_ancestor(path)?;
-    let out = std::process::Command::new("df").arg("-Pk").arg(&dir).output().ok()?;
+    let out = odb_host::run(std::process::Command::new("df").arg("-Pk").arg(&dir), crate::QUERY_LIMIT).ok()?;
     parse_df_available(&String::from_utf8_lossy(&out.stdout))
 }
 
@@ -271,6 +291,23 @@ pub(crate) mod tests {
         let a = sample_drive("/dev/sdb", "SanDisk Ultra", 64_000_000_000, "111");
         let b = sample_drive("/dev/sdb", "SanDisk Ultra", 64_000_000_000, "222");
         assert!(check_fingerprint(&b, Some(&a.fingerprint)).is_err());
+    }
+
+    #[test]
+    fn drives_that_cannot_be_told_apart_are_refused() {
+        let drive = |path: &str, serial: &str| sample_drive(path, "SanDisk Ultra", 64_000_000_000, serial);
+        let connected = vec![drive("/dev/sdb", "0"), drive("/dev/sdc", "0"), drive("/dev/sdd", "7")];
+        let twin = connected[0].fingerprint.clone();
+        let single = connected[2].fingerprint.clone();
+
+        for path in ["/dev/sdb", "/dev/sdc"] {
+            let err = confirm_drive(connected.clone(), path, Some(&twin)).unwrap_err().to_string();
+            assert!(err.contains("can't be told apart") && err.contains("Nothing was written"), "{err}");
+        }
+        assert_eq!(confirm_drive(connected.clone(), "/dev/sdd", Some(&single)).unwrap().device_path, "/dev/sdd");
+        // Named directly on the command line, without a fingerprint
+        assert_eq!(confirm_drive(connected.clone(), "/dev/sdc", None).unwrap().device_path, "/dev/sdc");
+        assert!(confirm_drive(connected, "/dev/sde", Some(&single)).is_err());
     }
 
     #[test]

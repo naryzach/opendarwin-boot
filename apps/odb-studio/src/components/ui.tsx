@@ -81,6 +81,7 @@ export interface ConfirmRequest {
   title: string;
   body: ReactNode;
   confirmLabel: string;
+  cancelLabel?: string;
   tone?: "danger";
   /** Word to type before the button works. Used when data would be lost for good. */
   phrase?: string;
@@ -112,7 +113,7 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest; o
         )}
         <div className="modal-actions">
           <button type="button" className="btn" data-autofocus={request.phrase ? undefined : true} onClick={onClose}>
-            Cancel
+            {request.cancelLabel ?? "Cancel"}
           </button>
           <button type="submit" className={`btn ${request.tone === "danger" ? "danger" : "primary"}`} disabled={!ready}>
             {request.confirmLabel}

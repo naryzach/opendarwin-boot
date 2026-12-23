@@ -56,10 +56,8 @@ impl RawDisk {
         #[cfg(target_os = "linux")]
         {
             use std::os::fd::AsRawFd;
-            let _ = std::process::Command::new("blockdev")
-                .arg("--flushbufs")
-                .arg(format!("/proc/{}/fd/{}", std::process::id(), self.file.as_raw_fd()))
-                .output();
+            let disk = format!("/proc/{}/fd/{}", std::process::id(), self.file.as_raw_fd());
+            let _ = odb_host::run_tool("blockdev", &["--flushbufs", &disk], crate::QUERY_LIMIT);
         }
         Ok(())
     }

@@ -1,7 +1,7 @@
 pub mod manager;
 pub use manager::{
     auto_discover_and_import_vms, create_managed_vm, delete_managed_vm, detect_native_qemu_runtime,
-    inject_reims_vgpu_x86_kexts_into_efi, load_vm_registry, read_vm_logs, save_vm_registry,
+    inject_reims_vgpu_x86_kexts_into_efi, read_vm_logs,
     start_managed_vm_gui, stop_managed_vm, update_managed_vm_config, CreateVmRequest, ManagedVm,
     NativeVmRuntime, UpdateVmConfigRequest, VmLogSnapshot,
 };
@@ -12,7 +12,6 @@ use odb_solver::BuildPlan;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::process::Command;
 
 pub const MACOS_27_DEFAULT_IPSW_URL: &str =
     "https://updates.cdn-apple.com/2026FallFCS/c202a724-db7e-4d56-917b-110aa0226507/UniversalMac_27.2.1_26B131_Restore.ipsw";
@@ -109,15 +108,9 @@ pub fn macos27_known_releases() -> Vec<MacOS27FirmwareCatalogEntry> {
     ]
 }
 
+/// Run a short query. WSL can take a while to start, and hangs when its virtual machine is broken.
 fn hidden_cmd(prog: &str, args: &[&str]) -> Option<std::process::Output> {
-    let mut c = Command::new(prog);
-    c.args(args).stdin(std::process::Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000);
-    }
-    c.output().ok()
+    odb_host::run_tool(prog, args, std::time::Duration::from_secs(45)).ok()
 }
 
 fn find_in_path(prog: &str) -> Option<String> {

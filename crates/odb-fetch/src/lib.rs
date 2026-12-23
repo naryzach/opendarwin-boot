@@ -1,10 +1,14 @@
+pub mod download;
+
 use anyhow::{bail, Context, Result};
+use download::{agent, download_checked, with_retries, Source};
 use flate2::read::ZlibDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use num_bigint::BigUint;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -158,12 +162,15 @@ pub fn resolve_recovery_assets(os_slug: &str) -> Result<RecoveryAssetsInfo> {
     let board = lookup_recovery_board(os_slug)
         .with_context(|| format!("Unknown macOS recovery target '{}'", os_slug))?;
 
-    let sess_resp = ureq::get("http://osrecovery.apple.com/")
-        .set("Host", "osrecovery.apple.com")
-        .set("Connection", "close")
-        .set("User-Agent", "InternetRecovery/1.0")
-        .call()
-        .context("Failed to request Apple InternetRecovery session")?;
+    let sess_resp = with_retries(|| {
+        agent()
+            .get("http://osrecovery.apple.com/")
+            .set("Host", "osrecovery.apple.com")
+            .set("Connection", "close")
+            .set("User-Agent", "InternetRecovery/1.0")
+            .call()
+    })
+    .context("Couldn't reach Apple's recovery server")?;
 
     let mut session_cookie = None;
     for val in sess_resp.all("set-cookie") {
@@ -191,14 +198,17 @@ pub fn resolve_recovery_assets(os_slug: &str) -> Result<RecoveryAssetsInfo> {
         os_type = board.os_type
     );
 
-    let info_resp = ureq::post("http://osrecovery.apple.com/InstallationPayload/RecoveryImage")
-        .set("Host", "osrecovery.apple.com")
-        .set("Connection", "close")
-        .set("User-Agent", "InternetRecovery/1.0")
-        .set("Cookie", &session_cookie)
-        .set("Content-Type", "text/plain")
-        .send_string(&body)
-        .context("Failed to query Apple RecoveryImage endpoint")?;
+    let info_resp = with_retries(|| {
+        agent()
+            .post("http://osrecovery.apple.com/InstallationPayload/RecoveryImage")
+            .set("Host", "osrecovery.apple.com")
+            .set("Connection", "close")
+            .set("User-Agent", "InternetRecovery/1.0")
+            .set("Cookie", &session_cookie)
+            .set("Content-Type", "text/plain")
+            .send_string(&body)
+    })
+    .context("Apple's recovery server didn't say where the installer is")?;
 
     let text = info_resp.into_string()?;
     let mut map: HashMap<String, String> = HashMap::new();
@@ -218,36 +228,44 @@ pub fn resolve_recovery_assets(os_slug: &str) -> Result<RecoveryAssetsInfo> {
     })
 }
 
-/// Download to `dest`, reporting `(bytes so far, total bytes)`. The total is 0 if Apple didn't say.
-fn download_apple_asset(
-    url: &str,
-    token: &str,
-    dest: &Path,
-    on_progress: &mut dyn FnMut(u64, u64),
-) -> Result<u64> {
-    let resp = ureq::get(url)
-        .set("User-Agent", "InternetRecovery/1.0")
-        .set("Connection", "close")
-        .set("Cookie", &format!("AssetToken={}", token))
-        .call()
-        .with_context(|| format!("Failed to GET {}", url))?;
+/// The key Apple signs lists of checksums with, as OpenCore's `macrecovery.py` has it.
+const APPLE_KEY: &str =
+    "c3e748cad9cd384329e10e25a91e43e1a762ff529ade578c935bddf9b13f2179d4855e6fc89e9e29ca12517d17dfa1ed\
+     ce0bebf0ea7b461ffe61d94e2bdf72c196f89acd3536b644064014dae25a15db6bb0852ecbd120916318d1ccdea3c84c\
+     92ed743fc176d0baca920d3fcf3158aff731f88ce0623182a8ed67e650515f75745909f07d415f55fc15a35654d118c5\
+     5a462d37a3acda08612f3f3f6571761efccbcc299aee99b3a4fd6212ccfff5ef37a2c334e871191f7e1c31960e010a54\
+     e86fa3f62e6d6905e1cd57732410a3eb0c6b4defdabe9f59bf1618758c751cd56cef851d1c0eaa1c558e37ac108da908\
+     9863d20e2e7e4bf475ec66fe6b3efdcf";
 
-    let expected: u64 = resp.header("Content-Length").and_then(|v| v.parse().ok()).unwrap_or(0);
-    let mut reader = resp.into_reader();
-    let mut file = File::create(dest)?;
-    let mut buf = vec![0u8; 256 * 1024];
-    let mut total = 0u64;
-    loop {
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        file.write_all(&buf[..n])?;
-        total += n as u64;
-        on_progress(total, expected);
+/// Check that Apple made this list. It and the addresses of the files arrive over plain HTTP, so
+/// without this anyone on the network could swap both the installer and the list it's checked against.
+fn check_signature(list: &[u8]) -> Result<()> {
+    let (header, _) = parse_chunklist(list)?;
+    let (signed, signature) = list.split_at(header.sig_offset as usize);
+    let digest: [u8; 32] = Sha256::digest(signed).into();
+    if header.sig_method != 1 || !signature_matches(&digest, signature) {
+        bail!("Apple's signature on the list of checksums isn't valid, so the installer can't be trusted. Nothing was kept. Try another network");
     }
-    file.flush()?;
-    Ok(total)
+    Ok(())
+}
+
+/// RSA with SHA-256 and PKCS #1 v1.5 padding, with the signature stored in little-endian order.
+fn signature_matches(digest: &[u8; 32], signature: &[u8]) -> bool {
+    let Some(modulus) = BigUint::parse_bytes(APPLE_KEY.as_bytes(), 16) else {
+        return false;
+    };
+    let signature_value = BigUint::from_bytes_le(signature);
+    if signature.len() != 256 || signature_value >= modulus {
+        return false;
+    }
+    // What a valid signature decrypts to: padding, a marker for SHA-256, then the digest
+    let mut expected = vec![0xFF; 256];
+    expected[..2].copy_from_slice(&[0x00, 0x01]);
+    expected[204..224].copy_from_slice(&[
+        0x00, 0x30, 0x31, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20,
+    ]);
+    expected[224..].copy_from_slice(digest);
+    signature_value.modpow(&BigUint::from(65537u32), &modulus) == BigUint::from_bytes_be(&expected)
 }
 
 pub fn parse_chunklist(data: &[u8]) -> Result<(ChunklistHeader, Vec<ChunkRecord>)> {
@@ -268,13 +286,15 @@ pub fn parse_chunklist(data: &[u8]) -> Result<(ChunklistHeader, Vec<ChunkRecord>
     let chunk_count = u64::from_le_bytes(data[12..20].try_into()?);
     let chunks_offset = u64::from_le_bytes(data[20..28].try_into()?);
     let sig_offset = u64::from_le_bytes(data[28..36].try_into()?);
+    // The signature covers everything before it, so nothing may sit outside the expected layout
+    let end = chunk_count.checked_mul(36).and_then(|len| len.checked_add(36));
+    if chunk_count == 0 || chunks_offset != 36 || end != Some(sig_offset) || sig_offset > data.len() as u64 {
+        bail!("The list of checksums is incomplete or damaged");
+    }
 
     let mut records = Vec::with_capacity(chunk_count as usize);
     let mut pos = chunks_offset as usize;
     for idx in 0..(chunk_count as usize) {
-        if pos + 36 > data.len() {
-            bail!("Truncated chunklist at chunk {}", idx);
-        }
         let chunk_size = u32::from_le_bytes(data[pos..pos + 4].try_into()?);
         let sha256: [u8; 32] = data[pos + 4..pos + 36].try_into()?;
         let sha256_hex: String = sha256.iter().map(|b| format!("{:02x}", b)).collect();
@@ -300,9 +320,9 @@ pub fn parse_chunklist(data: &[u8]) -> Result<(ChunklistHeader, Vec<ChunkRecord>
     ))
 }
 
-pub fn verify_dmg_with_chunklist(dmg_path: &Path, chunklist_path: &Path) -> Result<usize> {
-    let cnk_bytes = std::fs::read(chunklist_path)?;
-    let (_hdr, chunks) = parse_chunklist(&cnk_bytes)?;
+/// Check every part of a downloaded image against the list. Returns how many parts there were.
+fn verify_dmg(dmg_path: &Path, list: &[u8]) -> Result<usize> {
+    let (_hdr, chunks) = parse_chunklist(list)?;
 
     let mut f = File::open(dmg_path)?;
     let mut buf = Vec::new();
@@ -332,10 +352,11 @@ pub fn fetch_and_verify_recovery(os_slug: &str, out_dir: &Path) -> Result<Downlo
     fetch_and_verify_recovery_with(os_slug, out_dir, &mut |_, _| {})
 }
 
-/// Download a macOS Recovery image and check it against Apple's list of checksums.
+/// Download a macOS Recovery image and check it against Apple's signed list of checksums.
 ///
-/// An image from an earlier run is reused if it matches the current list. A new one only takes its
-/// place once it has been checked, so `out_dir` never holds an incomplete or mismatched image.
+/// An image from an earlier run is reused if it matches the current list, and an interrupted download
+/// continues where it stopped. A new image only takes its place once it has been checked, so `out_dir`
+/// never holds an incomplete or mismatched one.
 pub fn fetch_and_verify_recovery_with(
     os_slug: &str,
     out_dir: &Path,
@@ -346,27 +367,25 @@ pub fn fetch_and_verify_recovery_with(
 
     let dmg_path: PathBuf = out_dir.join("BaseSystem.dmg");
     let cnk_path: PathBuf = out_dir.join("BaseSystem.chunklist");
-    let new_dmg = out_dir.join("BaseSystem.dmg.partial");
-    let new_cnk = out_dir.join("BaseSystem.chunklist.partial");
 
-    let result = (|| -> Result<usize> {
-        download_apple_asset(&info.chunklist_url, &info.chunklist_token, &new_cnk, &mut |_, _| {})?;
-        if dmg_path.exists() {
-            if let Ok(chunks) = verify_dmg_with_chunklist(&dmg_path, &new_cnk) {
-                std::fs::rename(&new_cnk, &cnk_path)?;
-                return Ok(chunks);
-            }
+    let list = fetch_list(&info).context("Couldn't get Apple's list of checksums")?;
+    check_signature(&list)?;
+
+    let verified_chunks = match verify_dmg(&dmg_path, &list) {
+        Ok(chunks) => chunks,
+        Err(_) => {
+            let partial = partial_download_path(out_dir, &list)?;
+            let cookie = format!("AssetToken={}", info.asset_token);
+            download_checked(
+                Source { url: &info.asset_url, headers: &asset_headers(&cookie) },
+                &partial,
+                &dmg_path,
+                |path| verify_dmg(path, &list),
+                on_progress,
+            )?
         }
-        download_apple_asset(&info.asset_url, &info.asset_token, &new_dmg, on_progress)?;
-        let chunks = verify_dmg_with_chunklist(&new_dmg, &new_cnk)?;
-        std::fs::rename(&new_dmg, &dmg_path)?;
-        std::fs::rename(&new_cnk, &cnk_path)?;
-        Ok(chunks)
-    })();
-    // These get copied into the boot image along with everything else in the folder
-    let _ = std::fs::remove_file(&new_dmg);
-    let _ = std::fs::remove_file(&new_cnk);
-    let verified_chunks = result?;
+    };
+    std::fs::write(&cnk_path, &list)?;
 
     Ok(DownloadSummary {
         os_slug: info.os_slug,
@@ -375,6 +394,47 @@ pub fn fetch_and_verify_recovery_with(
         chunklist_path: cnk_path.display().to_string(),
         verified_chunks,
     })
+}
+
+fn asset_headers(cookie: &str) -> [(&str, &str); 3] {
+    [("User-Agent", "InternetRecovery/1.0"), ("Connection", "close"), ("Cookie", cookie)]
+}
+
+fn fetch_list(info: &RecoveryAssetsInfo) -> Result<Vec<u8>> {
+    let cookie = format!("AssetToken={}", info.chunklist_token);
+    let response = with_retries(|| {
+        asset_headers(&cookie)
+            .into_iter()
+            .fold(agent().get(&info.chunklist_url), |request, (name, value)| request.set(name, value))
+            .call()
+    })?;
+    // Real ones are a few kilobytes
+    let mut list = Vec::new();
+    response.into_reader().take(1024 * 1024).read_to_end(&mut list)?;
+    Ok(list)
+}
+
+/// Where an unfinished download waits for the next try. Everything in `out_dir` ends up in the boot
+/// image, so this is next to it. The name depends on the exact image, so two are never mixed.
+fn partial_download_path(out_dir: &Path, list: &[u8]) -> Result<PathBuf> {
+    let dir = std::fs::canonicalize(out_dir)?;
+    let base = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "recovery".to_string());
+    let parent = dir.parent().unwrap_or(&dir);
+    let id: String = Sha256::digest(list).iter().take(8).map(|b| format!("{:02x}", b)).collect();
+    let name = format!("{base}-{id}.download");
+
+    // Unfinished downloads of other versions would only take up space
+    for entry in std::fs::read_dir(parent)?.flatten() {
+        let other = entry.file_name().to_string_lossy().into_owned();
+        let is_ours = other
+            .strip_prefix(&format!("{base}-"))
+            .and_then(|rest| rest.strip_suffix(".download"))
+            .is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        if is_ours && other != name {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    Ok(parent.join(name))
 }
 
 /// Extract InstallAssistant.pkg product entries from Apple's swscan XML catalog.
@@ -508,6 +568,7 @@ pub fn inspect_pbzx_bytes(data: &[u8]) -> Result<Vec<PbzxChunkInfo>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn test_chunklist_parser_and_sha256_verify() {
@@ -532,13 +593,66 @@ mod tests {
         let tmp = std::env::temp_dir().join("odb_fetch_test");
         let _ = std::fs::create_dir_all(&tmp);
         let dmg_p = tmp.join("test.dmg");
-        let cnk_p = tmp.join("test.chunklist");
         std::fs::write(&dmg_p, payload).unwrap();
-        std::fs::write(&cnk_p, &mock_cnk).unwrap();
+        assert_eq!(verify_dmg(&dmg_p, &mock_cnk).unwrap(), 1);
+        assert!(check_signature(&mock_cnk).is_err(), "nobody signed this one");
 
-        let count = verify_dmg_with_chunklist(&dmg_p, &cnk_p).unwrap();
-        assert_eq!(count, 1);
+        std::fs::write(&dmg_p, b"OpenDarwinBoot fake recovery payload").unwrap();
+        assert!(verify_dmg(&dmg_p, &mock_cnk).is_err());
         let _ = std::fs::remove_dir_all(&tmp);
+
+        // Cut short, and claiming more parts than fit in memory
+        assert!(parse_chunklist(&mock_cnk[..60]).is_err());
+        mock_cnk[12..20].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(parse_chunklist(&mock_cnk).is_err());
+    }
+
+    #[test]
+    fn only_lists_signed_by_apple_are_accepted() {
+        let bytes = |hex: &str| -> Vec<u8> {
+            (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
+        };
+        // From the list Apple served for macOS Tahoe in December 2026
+        let digest: [u8; 32] =
+            bytes("3bb47b6d51ad16104549f4ee021b2c4059ccfdb1d08cfc47edc2da33390e3648").try_into().unwrap();
+        let mut signature = bytes(
+            "19d1f7de83caf10f18fe4fa06e9b23d0889aa54bd2fc34c4ee79c46fe41160da7311caa0685fd1d4f663b6254b635fa8\
+             4a5fe4f1d605e1b4dc6e5e4f11bac2860c23e9438721e49ef9123c8ea5b5eb7c16f88df4994763ba0ce720f07fbac39b\
+             b13e2b176d748e51f04db8cff7dae0035add9fb05fd77f2f1db8c4d6a16409529ea275f455cbf40663684461b9584a65\
+             3c8b06292155e62215b55211624fbb3f7c262a033c72501a381f3eb78ae35a938cb1f8171f185730fa60e8496a0bdeac\
+             a1373b2b9f1d0404ddc3d4272efcc1b454e823ab8e0ed37d4280ad1cc16265816453661e05c7324a040f3027ece22a77\
+             629d2701e287fed9f1919b4ce0238623",
+        );
+        assert!(signature_matches(&digest, &signature));
+
+        let mut other = digest;
+        other[31] ^= 1;
+        assert!(!signature_matches(&other, &signature), "a changed list");
+        signature[0] ^= 1;
+        assert!(!signature_matches(&digest, &signature), "a changed signature");
+        assert!(!signature_matches(&digest, &signature[1..]));
+        assert!(!signature_matches(&digest, &[0; 256]));
+    }
+
+    #[test]
+    fn unfinished_downloads_stay_out_of_the_image() {
+        let root = std::env::temp_dir().join(format!("odb_partial_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let out = root.join("recovery");
+        std::fs::create_dir_all(&out).unwrap();
+
+        let old = partial_download_path(&out, b"macOS 15").unwrap();
+        std::fs::write(&old, b"half").unwrap();
+        std::fs::write(root.join("recovery-notes.download"), b"not ours").unwrap();
+        assert_eq!(partial_download_path(&out, b"macOS 15").unwrap(), old);
+        assert!(old.exists());
+        assert!(!old.starts_with(std::fs::canonicalize(&out).unwrap()));
+
+        let new = partial_download_path(&out, b"macOS 26").unwrap();
+        assert_ne!(new, old);
+        assert!(!old.exists(), "the other version's download is gone");
+        assert!(root.join("recovery-notes.download").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -54,7 +54,7 @@ Write-Output $cand
 "#,
                 disk_num, esp.partition_number
             );
-            let out = crate::run_hidden_powershell(&script)?;
+            let out = odb_host::powershell(&script, crate::MOUNT_LIMIT)?;
             if !out.status.success() {
                 bail!(
                     "Couldn't mount the EFI partition of {} (run OpenDarwinBoot as Administrator): {}",
@@ -75,10 +75,7 @@ Write-Output $cand
         #[cfg(target_os = "macos")]
         {
             let slice = format!("{}s{}", drive.device_path, esp.partition_number);
-            let out = std::process::Command::new("diskutil")
-                .args(["mount", &slice])
-                .output()
-                .context("Failed to run diskutil mount")?;
+            let out = odb_host::run_tool("diskutil", &["mount", &slice], crate::MOUNT_LIMIT)?;
             if !out.status.success() {
                 bail!(
                     "Couldn't mount {} (run OpenDarwinBoot with administrator privileges): {}",
@@ -86,7 +83,7 @@ Write-Output $cand
                     String::from_utf8_lossy(&out.stderr).trim()
                 );
             }
-            let info = std::process::Command::new("diskutil").args(["info", &slice]).output()?;
+            let info = odb_host::run_tool("diskutil", &["info", &slice], crate::QUERY_LIMIT)?;
             let root = crate::diskutil_field(&String::from_utf8_lossy(&info.stdout), "Mount Point")
                 .map(PathBuf::from)
                 .with_context(|| format!("diskutil mounted {} but gave no mount point", slice))?;
@@ -105,7 +102,7 @@ Write-Output $cand
         match self.unmount {
             None => "The EFI partition was already mounted, so it was left that way.".to_string(),
             #[cfg(target_os = "windows")]
-            Some(script) => match crate::run_hidden_powershell(&script) {
+            Some(script) => match odb_host::powershell(&script, crate::MOUNT_LIMIT) {
                 Ok(o) if o.status.success() => "The EFI partition was unmounted again.".to_string(),
                 _ => format!(
                     "The EFI partition is still mounted at {}. Windows will release the letter when the drive is removed.",
@@ -113,7 +110,7 @@ Write-Output $cand
                 ),
             },
             #[cfg(target_os = "macos")]
-            Some(slice) => match std::process::Command::new("diskutil").args(["unmount", &slice]).output() {
+            Some(slice) => match odb_host::run_tool("diskutil", &["unmount", &slice], crate::MOUNT_LIMIT) {
                 Ok(o) if o.status.success() => "The EFI partition was unmounted again.".to_string(),
                 _ => format!("The EFI partition is still mounted at {}.", self.root.display()),
             },

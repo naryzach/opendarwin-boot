@@ -5,10 +5,13 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+odb-fetch = { path = "../odb-fetch" }
+odb-host = { path = "../odb-host" }
 odb-probe = { path = "../odb-probe" }
 odb-solver = { path = "../odb-solver" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
-ureq = "2.10"
+sha1 = "0.10"
+sha2 = "0.10"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }

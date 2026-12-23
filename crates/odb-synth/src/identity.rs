@@ -105,13 +105,8 @@ fn parse_macserial(text: &str) -> Option<(String, String)> {
 /// Make a new identity with the `macserial` tool that ships with OpenCore.
 fn generate(macserial: &Path, model: &str) -> Result<Identity> {
     let mut cmd = Command::new(macserial);
-    cmd.args(["--generate", "--model", model, "--num", "1"]).stdin(std::process::Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let out = cmd.output().context("Couldn't run macserial")?;
+    cmd.args(["--generate", "--model", model, "--num", "1"]);
+    let out = odb_host::run(&mut cmd, crate::TOOL_LIMIT)?;
     let Some((serial, mlb)) = parse_macserial(&String::from_utf8_lossy(&out.stdout)) else {
         bail!("macserial gave no serial number for {}", model);
     };

@@ -162,6 +162,8 @@ const handlers: Record<string, (args: Args) => unknown> = {
   },
   cmd_solve_plan: async (a) => (await sleep(200), plan(a.targetMacos)),
   cmd_disable_windows_fast_startup: () => "Shut down fully before starting macOS.",
+  cmd_close_question_shown: () => null,
+  cmd_close_anyway: () => { throw "Not available in the browser preview"; },
   cmd_relaunch_as_admin: () => { throw "Not available in the browser preview"; },
   cmd_open_folder: () => null,
   cmd_default_export_path: (a) => `C:\\Example\\opendarwin-${a.targetMacos}.${a.format}`,

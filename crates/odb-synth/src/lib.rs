@@ -1,15 +1,21 @@
 use anyhow::{bail, Context, Result};
+use odb_fetch::download::{download_checked, Source};
 use odb_solver::BuildPlan;
 use serde::{Deserialize, Serialize};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 use zip::ZipArchive;
 
 pub mod identity;
 pub use identity::Identity;
+
+/// Longest wait for one of the small tools that come with OpenCore.
+pub(crate) const TOOL_LIMIT: Duration = Duration::from_secs(60);
 
 const OPENCORE_1_0_8_URL: &str =
     "https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip";
@@ -209,37 +215,84 @@ pub struct OpenCoreCacheSummary {
     pub files_extracted: usize,
 }
 
-fn download_bytes(url: &str) -> Result<Vec<u8>> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(15))
-        .timeout_read(std::time::Duration::from_secs(120))
-        .build();
-    let resp = agent
-        .get(url)
-        .set("User-Agent", "OpenDarwinBoot/0.4")
-        .call()
-        .with_context(|| format!("Failed to GET {}", url))?;
-    let mut reader = resp.into_reader();
-    let mut out = Vec::new();
-    reader.read_to_end(&mut out)?;
-    Ok(out)
+/// How a download is checked. The strongest check its publisher makes possible is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Checksum {
+    Sha256(&'static str),
+    /// Git's own ID for the contents of a file in a repository.
+    Git(&'static str),
+    /// The publisher gives no checksum. The exact size, together with the checksums inside every ZIP
+    /// file, still catches a damaged or incomplete download, but not a deliberately changed one.
+    Size(u64),
 }
 
-/// Download to `dest` unless it's already there. The file only appears once it is complete, so an
-/// interrupted download can't be mistaken for a good one later.
+/// What GitHub published for each file this program downloads, by file name.
+const CHECKSUMS: &[(&str, Checksum)] = &[
+    ("OpenCore-1.0.8-RELEASE.zip", Checksum::Sha256("2011e8b7216ecb2645d97ea710df965947edd406846e92050b9bc4190be6d27b")),
+    ("AppleIGC.kext.zip", Checksum::Sha256("3398c5cf609b26be9485445c4f10fe2ef2c43554db1c25f406d8bc955c399466")),
+    ("HfsPlus.efi", Checksum::Git("af9c51b69f53b108a3739ebc5db54e4376f39d5b")),
+    ("SSDT-AWAC.aml", Checksum::Git("5189bf4d2c072f8fd62d0fd33953e073c0d4598b")),
+    ("SSDT-EC-USBX-DESKTOP.aml", Checksum::Git("fc27e3a3b380d75eea917fde35a364422ff4f096")),
+    ("SSDT-PLUG-DRTNIA.aml", Checksum::Git("baafa9c0c4c8fbe03a9821fb97c17366dd40a9b8")),
+    ("SSDT-PMC.aml", Checksum::Git("c0eb2a92bf436eea0c89d6b4f8a387d9be4e2f2a")),
+    ("AirportItlwm_v2.3.0_stable_BigSur.kext.zip", Checksum::Size(15_112_575)),
+    ("AirportItlwm_v2.3.0_stable_Catalina.kext.zip", Checksum::Size(15_112_618)),
+    ("AirportItlwm_v2.3.0_stable_Monterey.kext.zip", Checksum::Size(15_112_645)),
+    ("AirportItlwm_v2.3.0_stable_Sonoma14.4.kext.zip", Checksum::Size(15_120_597)),
+    ("AirportItlwm_v2.3.0_stable_Ventura.kext.zip", Checksum::Size(15_110_181)),
+    ("AppleALC-1.9.3-RELEASE.zip", Checksum::Size(3_711_684)),
+    ("BrcmPatchRAM-2.6.9-RELEASE.zip", Checksum::Size(5_422_353)),
+    ("IntelBluetooth-v2.4.0.zip", Checksum::Size(11_440_164)),
+    ("IntelMausi-1.0.8-RELEASE.zip", Checksum::Size(869_695)),
+    ("Lilu-1.7.0-RELEASE.zip", Checksum::Size(781_849)),
+    ("LucyRTL8125Ethernet-V1.1.0.zip", Checksum::Size(141_676)),
+    ("NVMeFix-1.1.2-RELEASE.zip", Checksum::Size(108_132)),
+    ("RealtekRTL8111-V2.4.2.zip", Checksum::Size(301_740)),
+    ("RestrictEvents-1.1.5-RELEASE.zip", Checksum::Size(106_640)),
+    ("USBInjectAll-0.7.6-RELEASE.zip", Checksum::Size(72_062)),
+    ("USBToolBox-1.1.1-RELEASE.zip", Checksum::Size(58_429)),
+    ("VirtualSMC-1.3.4-RELEASE.zip", Checksum::Size(1_310_887)),
+    ("WhateverGreen-1.6.9-RELEASE.zip", Checksum::Size(571_699)),
+    ("itlwm_v2.3.0_stable.kext.zip", Checksum::Size(15_094_333)),
+];
+
+fn checksum_for(url: &str) -> Option<Checksum> {
+    let name = url.rsplit('/').next()?;
+    CHECKSUMS.iter().find(|(file, _)| *file == name).map(|(_, sum)| *sum)
+}
+
+fn check_download(path: &Path, expected: Checksum) -> Result<()> {
+    let bytes = std::fs::read(path)?;
+    let hex = |digest: &[u8]| digest.iter().map(|b| format!("{:02x}", b)).collect::<String>();
+    let matches = match expected {
+        Checksum::Sha256(sum) => hex(&Sha256::digest(&bytes)) == sum,
+        Checksum::Git(id) => {
+            let mut hasher = Sha1::new();
+            hasher.update(format!("blob {}\0", bytes.len()));
+            hasher.update(&bytes);
+            hex(&hasher.finalize()) == id
+        }
+        Checksum::Size(size) => bytes.len() as u64 == size,
+    };
+    if !matches {
+        bail!("The downloaded file isn't the one that was published. It may be damaged or have been changed");
+    }
+    Ok(())
+}
+
+/// Make sure `dest` holds the file from `url`, downloading it if it's missing or damaged.
 fn ensure_download(url: &str, dest: &Path) -> Result<()> {
-    if dest.exists() {
+    let expected = checksum_for(url).with_context(|| format!("There is no checksum on record for {}", url))?;
+    if check_download(dest, expected).is_ok() {
         return Ok(());
     }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let bytes = download_bytes(url)?;
-    let mut temp = dest.as_os_str().to_os_string();
-    temp.push(".partial");
-    std::fs::write(&temp, &bytes).with_context(|| format!("Can't save {}", dest.display()))?;
-    std::fs::rename(&temp, dest)?;
-    Ok(())
+    let mut partial = dest.as_os_str().to_os_string();
+    partial.push(".partial");
+    let source = Source { url, headers: &[("User-Agent", "OpenDarwinBoot")] };
+    download_checked(source, Path::new(&partial), dest, |path| check_download(path, expected), &mut |_, _| {})
 }
 
 /// Run `use_zip` on a downloaded archive. If the saved copy is damaged, download it once more.
@@ -1321,13 +1374,7 @@ pub fn synthesize_efi_bundle(
     let (ocvalidate_passed, ocvalidate_output) = if let Some(val_bin) = ocval_bin {
         if val_bin.exists() {
             let mut cmd = Command::new(&val_bin);
-            cmd.arg(&cfg_path).stdin(std::process::Stdio::null());
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
-            let out = cmd.output()?;
+            let out = odb_host::run(cmd.arg(&cfg_path), TOOL_LIMIT)?;
             let combined = format!(
                 "{}{}",
                 String::from_utf8_lossy(&out.stdout),
@@ -1395,6 +1442,33 @@ fn is_valid_ssdt(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_download_can_be_checked() {
+        let source = include_str!("lib.rs");
+        let urls: Vec<&str> = source.split('"').filter(|s| s.starts_with("https://github.com/")).collect();
+        assert!(urls.len() > 25, "{}", urls.len());
+        for url in urls {
+            assert!(checksum_for(url).is_some(), "{url}");
+        }
+    }
+
+    #[test]
+    fn changed_downloads_are_rejected() {
+        let path = std::env::temp_dir().join(format!("odb_checksum_{}", std::process::id()));
+        // Known values for "hello\n": `sha256sum` and `git hash-object`
+        let sums = [
+            Checksum::Sha256("5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"),
+            Checksum::Git("ce013625030ba8dba906f756967f9e9ca394464a"),
+            Checksum::Size(6),
+        ];
+        std::fs::write(&path, b"hello\n").unwrap();
+        assert!(sums.iter().all(|sum| check_download(&path, *sum).is_ok()));
+        std::fs::write(&path, b"hello").unwrap();
+        assert!(sums.iter().all(|sum| check_download(&path, *sum).is_err()));
+        std::fs::remove_file(&path).unwrap();
+        assert!(sums.iter().all(|sum| check_download(&path, *sum).is_err()), "missing");
+    }
 
     #[test]
     fn test_ssdt_checksum_validity() {

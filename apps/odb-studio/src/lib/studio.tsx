@@ -65,6 +65,10 @@ interface Studio {
   status: string;
   buildStep: string | null;
 
+  /** What's still running, while the user is asked whether to close the window anyway. */
+  closing: string[] | null;
+  keepOpen: () => void;
+
   notices: Notice[];
   notify: (notice: Omit<Notice, "id">) => void;
   dismiss: (id: number) => void;
@@ -87,7 +91,7 @@ export const DRIVE_TASK = "drive";
 
 /** Short reads. They aren't worth announcing, and nothing is lost if they're cut off. */
 export function isQuick(key: string): boolean {
-  return ["scan", "drives", "read-file", "relaunch"].includes(key) || key.startsWith("open-");
+  return ["scan", "drives", "read-file", "relaunch", "close"].includes(key) || key.startsWith("open-");
 }
 
 /** How old the drive list may be, in milliseconds, before opening a page that shows it fetches a new one. */
@@ -106,6 +110,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [progress, setProgress] = useState<Progress | null>(null);
   const [status, setStatus] = useState("");
   const [buildStep, setBuildStep] = useState<string | null>(null);
+  const [closing, setClosing] = useState<string[] | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [log, setLog] = useState<string[]>([]);
   const nextId = useRef(1);
@@ -187,9 +192,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     await run("scan", "Checking this computer", async () => {
       try {
         const found = await invoke<HardwareProfile>("cmd_probe_host");
-        // The backend reports a failed query as a computer with no parts, and a plan for that would be wrong
+        // A plan for a computer without a processor would be wrong
         if (found.cpu.length === 0) {
-          throw "The hardware list came back empty. Try again. If it keeps happening, security software may be blocking PowerShell, or a device name may have characters Studio can't read.";
+          throw "The hardware list came back without a processor. Try again. If it keeps happening, security software may be blocking PowerShell.";
         }
         setProfile(found);
         setScanError(null);
@@ -274,6 +279,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           details: ["Closing now would leave it unusable. The window can close once writing finishes."],
         }),
       ),
+      listen<string[]>("close-asked", (e) => setClosing(e.payload)),
     ];
     return () => listeners.forEach((l) => void l.then((stop) => stop()));
   }, [addLog, notify, refreshWorkspace, scan]);
@@ -315,6 +321,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       progress,
       status,
       buildStep,
+      closing,
+      keepOpen: () => setClosing(null),
       notices,
       notify,
       dismiss,
@@ -324,7 +332,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }),
     [
       page, workspace, refreshWorkspace, relaunchAsAdmin, profile, plan, scanError, scan, release, turnOffFastStartup,
-      drives, drivesError, refreshDrives, run, busy, jobs, progress, status, buildStep, notices, notify, dismiss,
+      drives, drivesError, refreshDrives, run, busy, jobs, progress, status, buildStep, closing, notices, notify, dismiss,
       openFolder, log,
     ],
   );

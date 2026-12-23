@@ -11,3 +11,4 @@ anyhow.workspace = true
 sha2 = "0.10"
 ureq = "2.10"
 flate2 = "1.0"
+num-bigint = "0.4"

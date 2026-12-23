@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import pkg from "../package.json";
 import { CrashScreen } from "./components/CrashScreen";
-import { Icon, Modal, Notices, type IconName } from "./components/ui";
+import { ConfirmDialog, Icon, Lines, Modal, Notices, type IconName } from "./components/ui";
 import { fmtBytes, fmtDuration, secondsLeft } from "./lib/format";
 import { StudioProvider, isQuick, useStudio, type Job, type Page, type Progress } from "./lib/studio";
 import { BootDrive } from "./pages/BootDrive";
@@ -29,7 +30,7 @@ export default function App() {
 }
 
 function Shell() {
-  const { page, setPage, workspace, relaunchAsAdmin, notices, dismiss } = useStudio();
+  const { page, setPage, workspace, relaunchAsAdmin, notices, dismiss, closing } = useStudio();
   const [showLog, setShowLog] = useState(false);
   const main = useRef<HTMLElement>(null);
   // Pages stay loaded once opened, so choices, results and running tasks survive a look at another page
@@ -94,6 +95,7 @@ function Shell() {
           })}
       </main>
       {showLog && <LogDialog onClose={() => setShowLog(false)} />}
+      {closing && <CloseDialog tasks={closing} />}
     </div>
   );
 }
@@ -143,6 +145,37 @@ function JobTime({ job, progress }: { job: Job; progress: Progress | null }) {
   if (left !== null) return <span>{left < 60 ? "less than a minute left" : `about ${fmtDuration(left)} left`}</span>;
   const spent = (Date.now() - job.started) / 1000;
   return spent < 10 ? null : <span>{fmtDuration(spent)} so far</span>;
+}
+
+/** Asks before the window closes on unfinished work. Drive writes never get here, because they can't be stopped safely. */
+function CloseDialog({ tasks }: { tasks: string[] }) {
+  const { jobs, run, keepOpen } = useStudio();
+  const finished = Object.keys(jobs).every(isQuick);
+  // Without this answer the backend takes the interface for frozen, and lets the next attempt close the window
+  useEffect(() => void invoke("cmd_close_question_shown"), [tasks]);
+  return (
+    <ConfirmDialog
+      onClose={keepOpen}
+      request={{
+        title: finished ? "Close Studio?" : "Close Studio while it's still working?",
+        body: finished ? (
+          <p>The work has finished, so nothing will be lost.</p>
+        ) : (
+          <>
+            <Lines items={tasks} />
+            <p>
+              Closing now stops this. A download can continue later, but anything else has to be started again from the
+              beginning.
+            </p>
+          </>
+        ),
+        confirmLabel: finished ? "Close" : "Close anyway",
+        cancelLabel: finished ? "Keep open" : "Keep working",
+        tone: finished ? undefined : "danger",
+        onConfirm: () => void run("close", "Closing Studio", () => invoke("cmd_close_anyway")),
+      }}
+    />
+  );
 }
 
 function LogDialog({ onClose }: { onClose: () => void }) {

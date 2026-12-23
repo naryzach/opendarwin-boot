@@ -23,12 +23,20 @@ use crc32fast::Hasher;
 use fatfs::{format_volume, FatType, FileSystem, FormatVolumeOptions, FsOptions};
 use fscommon::StreamSlice;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::time::Duration;
 
 const SECTOR_SIZE: u64 = 512;
+/// Longest wait for the list of drives. A sleeping disk can take a while to spin up.
+const LIST_LIMIT: Duration = Duration::from_secs(60);
+/// Longest wait for a question about one drive or volume.
+pub(crate) const QUERY_LIMIT: Duration = Duration::from_secs(30);
+/// Longest wait for a volume to be mounted or unmounted.
+#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
+pub(crate) const MOUNT_LIMIT: Duration = Duration::from_secs(90);
 /// EFI System Partition GUID: C12A7328-F81F-11D2-BA4B-00A0C93EC93B (mixed-endian)
 const GUID_ESP: [u8; 16] = [
     0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
@@ -123,18 +131,6 @@ fn classify_gpt_guid(guid: &str) -> (&'static str, bool, bool) {
     }
 }
 
-pub(crate) fn run_hidden_powershell(script: &str) -> Result<std::process::Output> {
-    let mut cmd = Command::new("powershell");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .stdin(std::process::Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    Ok(cmd.output()?)
-}
-
 fn format_uuid_bytes(b: &[u8]) -> String {
     if b.len() < 16 {
         return String::new();
@@ -189,8 +185,8 @@ $disks = @(Get-Disk | Select-Object Number,FriendlyName,BusType,PartitionStyle,S
 $parts = @(Get-Partition -ErrorAction SilentlyContinue | Select-Object DiskNumber,PartitionNumber,Offset,Size,GptType,Type,DriveLetter,AccessPaths)
 @{ disks = $disks; parts = $parts } | ConvertTo-Json -Depth 4 -Compress
 "#;
-        let out = run_hidden_powershell(ps)?;
-        let val: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| {
+        let out = odb_host::powershell(ps, LIST_LIMIT).context("The list of drives couldn't be read")?;
+        let val: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).map_err(|e| {
             let stderr = String::from_utf8_lossy(&out.stderr);
             anyhow::anyhow!("Windows didn't return a readable list of disks ({}). {}", e, stderr.trim())
         })?;
@@ -199,6 +195,10 @@ $parts = @(Get-Partition -ErrorAction SilentlyContinue | Select-Object DiskNumbe
             Some(obj @ serde_json::Value::Object(_)) => vec![obj.clone()],
             _ => Vec::new(),
         };
+        // There is always the one Windows runs from
+        if disk_arr.is_empty() {
+            bail!("Windows didn't list any disks. {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
         let part_arr = match val.get("parts") {
             Some(serde_json::Value::Array(a)) => a.clone(),
             Some(obj @ serde_json::Value::Object(_)) => vec![obj.clone()],
@@ -316,10 +316,11 @@ $parts = @(Get-Partition -ErrorAction SilentlyContinue | Select-Object DiskNumbe
         Ok(drives)
     } else if cfg!(target_os = "macos") {
         let run = |args: &[&str]| -> Result<String> {
-            let out = Command::new("diskutil").args(args).output().context("Failed to run diskutil")?;
+            let out = odb_host::run_tool("diskutil", args, QUERY_LIMIT)?;
             Ok(String::from_utf8_lossy(&out.stdout).to_string())
         };
         let startup_disk = startup_whole_disk(&run(&["info", "/"])?);
+        let serials = mac_disk_serials();
         let mut drives = Vec::new();
         for disk in parse_diskutil_list(&run(&["list", "physical"])?) {
             let info = run(&["info", &disk.device_path])?;
@@ -359,11 +360,12 @@ $parts = @(Get-Partition -ErrorAction SilentlyContinue | Select-Object DiskNumbe
                 });
             }
             let has_macos = partitions.iter().any(|p| p.is_macos);
+            let serial_number = whole_disk_name(&disk.device_path).and_then(|name| serials.get(&name).cloned());
             drives.push(TargetDriveInfo {
-                fingerprint: drive_fingerprint(&model, size_bytes, None, None),
+                fingerprint: drive_fingerprint(&model, size_bytes, serial_number.as_deref(), None),
                 device_path: disk.device_path,
                 model,
-                serial_number: None,
+                serial_number,
                 unique_id: None,
                 bus_type,
                 partition_style: disk.scheme,
@@ -443,6 +445,68 @@ fn summarize_macos_partitions(partitions: &[PartitionInfo]) -> Option<String> {
         .map(|p| format!("P{}: {} ({:.1} GB)", p.partition_number, p.filesystem_kind, p.size_bytes as f64 / 1e9))
         .collect();
     Some(parts.join(" | "))
+}
+
+/// Serial numbers of connected Mac disks by name, such as `disk4`. `diskutil` doesn't report them.
+/// A disk that isn't in here is treated as one that can't be told apart from others like it.
+fn mac_disk_serials() -> HashMap<String, String> {
+    let mut serials = HashMap::new();
+    for class in ["IOBlockStorageDevice", "IOUSBHostDevice"] {
+        if let Ok(out) = odb_host::run_tool("ioreg", &["-r", "-c", class, "-l", "-w", "0"], QUERY_LIMIT) {
+            for (disk, serial) in parse_ioreg_serials(&String::from_utf8_lossy(&out.stdout)) {
+                serials.entry(disk).or_insert(serial);
+            }
+        }
+    }
+    serials
+}
+
+/// Match each `BSD Name` in `ioreg -l` output with the serial number of the device it's part of.
+fn parse_ioreg_serials(text: &str) -> HashMap<String, String> {
+    struct Node {
+        depth: usize,
+        is_usb_device: bool,
+        serial: Option<String>,
+    }
+    let quoted = |s: &str| s.split('"').nth(1).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+
+    let mut serials = HashMap::new();
+    // From the outermost device to the one whose properties are being read
+    let mut path: Vec<Node> = Vec::new();
+    for line in text.lines() {
+        if let Some(depth) = line.find("+-o ") {
+            while path.last().is_some_and(|node| node.depth >= depth) {
+                path.pop();
+            }
+            let is_usb_device = line.contains("class IOUSBHostDevice") || line.contains("class IOUSBDevice");
+            path.push(Node { depth, is_usb_device, serial: None });
+            continue;
+        }
+        let Some((key, value)) = line.split_once(" = ") else { continue };
+        let (Some(key), Some(node)) = (quoted(key), path.last_mut()) else { continue };
+        match key.as_str() {
+            "USB Serial Number" => node.serial = quoted(value),
+            "Device Characteristics" => {
+                let serial = value.split_once("\"Serial Number\"=").and_then(|(_, rest)| quoted(rest));
+                node.serial = serial.or(node.serial.take());
+            }
+            "BSD Name" => {
+                let Some(name) = quoted(value).filter(|n| whole_disk_name(n).as_deref() == Some(n)) else { continue };
+                for node in path.iter().rev() {
+                    if let Some(serial) = &node.serial {
+                        serials.insert(name, serial.clone());
+                        break;
+                    }
+                    // Further out are hubs, whose serial numbers say nothing about this drive
+                    if node.is_usb_device {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    serials
 }
 
 /// Value of a `Key:   value` line in `diskutil info` output.
@@ -1124,6 +1188,59 @@ mod tests {
         assert_eq!(disks[1].scheme, "MBR");
         assert_eq!(disks[1].partitions, [(1, "Windows_NTFS".to_string())]);
         assert!(gpt_guid_for_diskutil_type("Windows_NTFS").is_empty());
+    }
+
+    #[test]
+    fn mac_serial_numbers_come_from_the_right_device() {
+        let text = r#"+-o USB3 Hub@01100000  <class IOUSBHostDevice, id 0x1, registered, matched, active>
+  | {
+  |   "USB Serial Number" = "HUB0001"
+  | }
+  |
+  +-o Ultra Fit@01110000  <class IOUSBHostDevice, id 0x2, registered, matched, active>
+  | | {
+  | |   "USB Serial Number" = "4C530001"
+  | |   "USB Product Name" = "Ultra Fit"
+  | | }
+  | |
+  | +-o IOBlockStorageDriver  <class IOBlockStorageDriver, id 0x3>
+  |   +-o SanDisk Media  <class IOMedia, id 0x4>
+  |     | {
+  |     |   "BSD Name" = "disk4"
+  |     | }
+  |     |
+  |     +-o EFI@1  <class IOMedia, id 0x5>
+  |         {
+  |           "BSD Name" = "disk4s1"
+  |         }
+  |
+  +-o No Name Stick@01120000  <class IOUSBHostDevice, id 0x6, registered, matched, active>
+    | {
+    |   "USB Product Name" = "No Name Stick"
+    | }
+    |
+    +-o Generic Media  <class IOMedia, id 0x7>
+        {
+          "BSD Name" = "disk5"
+        }
+"#;
+        let serials = parse_ioreg_serials(text);
+        assert_eq!(serials.get("disk4").map(String::as_str), Some("4C530001"));
+        assert_eq!(serials.get("disk5"), None, "the hub's serial number isn't the drive's");
+        assert_eq!(serials.len(), 1);
+
+        let internal = r#"+-o IONVMeBlockStorageDevice@1  <class IONVMeBlockStorageDevice, id 0x8>
+  | {
+  |   "Device Characteristics" = {"Product Name"="APPLE SSD","Serial Number"="  0ba01234  ","Medium Type"="Solid State"}
+  | }
+  |
+  +-o APPLE SSD Media  <class IOMedia, id 0x9>
+      {
+        "BSD Name" = "disk0"
+      }
+"#;
+        assert_eq!(parse_ioreg_serials(internal).get("disk0").map(String::as_str), Some("0ba01234"));
+        assert!(parse_ioreg_serials("").is_empty());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/odb-host",
     "crates/odb-probe",
     "crates/odb-solver",
     "crates/odb-synth",

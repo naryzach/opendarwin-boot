@@ -2,6 +2,8 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeVmRuntime {
@@ -47,6 +49,9 @@ pub struct ManagedVm {
     #[serde(default)]
     pub extra_qemu_args: Vec<String>,
     pub pid: Option<u32>,
+    /// When that process started. The system gives the IDs of ended processes to new ones.
+    #[serde(default)]
+    pub process_started: Option<String>,
     pub running: bool,
     pub status_note: String,
 }
@@ -217,65 +222,71 @@ fn registry_path(workspace_root: &Path) -> PathBuf {
     workspace_root.join("vms").join("vms.json")
 }
 
-fn is_pid_alive(pid: u32) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {}", pid), "/NH"])
-            .stdin(Stdio::null())
-            .creation_flags(0x0800_0000)
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
-            .unwrap_or(false)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    }
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    {
-        Path::new(&format!("/proc/{}", pid)).exists()
+/// Hold this while reading, changing and saving the list, so two actions can't undo each other.
+fn lock_registry() -> MutexGuard<'static, ()> {
+    static REGISTRY: Mutex<()> = Mutex::new(());
+    REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Check whether the process saved for a VM is still that VM, and not a program that got its ID since.
+fn refresh_running(vm: &mut ManagedVm) {
+    let process = vm.pid.and_then(odb_host::find_process).filter(|p| match &vm.process_started {
+        Some(started) => p.started == *started,
+        // Started by an older version, which only saved the ID
+        None => p.program.to_ascii_lowercase().starts_with("qemu"),
+    });
+    vm.running = process.is_some();
+    vm.process_started = process.map(|p| p.started);
+    if !vm.running && vm.pid.take().is_some() {
+        vm.status_note = "Stopped.".to_string();
     }
 }
 
-pub fn load_vm_registry(workspace_root: &Path) -> Result<Vec<ManagedVm>> {
-    let p = registry_path(workspace_root);
-    let mut vms: Vec<ManagedVm> = if p.exists() {
-        serde_json::from_str(&std::fs::read_to_string(&p)?).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-
-    // Refresh live PID status
-    for vm in &mut vms {
-        if let Some(pid) = vm.pid {
-            let alive = is_pid_alive(pid);
-            vm.running = alive;
-            if !alive {
-                vm.pid = None;
-            }
-        } else {
-            vm.running = false;
-        }
+/// Read a saved list: `None` if there isn't one, and an inner error if it's damaged. A file that is
+/// only locked for a moment is an outer error, because its contents are still good.
+fn read_registry_file(path: &Path) -> Result<Option<serde_json::Result<Vec<ManagedVm>>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("Can't read {}", path.display())),
     }
+}
+
+fn load_vm_registry(workspace_root: &Path) -> Result<Vec<ManagedVm>> {
+    let path = registry_path(workspace_root);
+    let backup = path.with_file_name("vms.json.bak");
+    let mut vms = match (read_registry_file(&path)?, read_registry_file(&backup)?) {
+        (Some(Ok(vms)), _) => vms,
+        // Damaged or missing, but the version before it is fine
+        (_, Some(Ok(vms))) => vms,
+        (None, _) => Vec::new(),
+        // Not an empty list: the next save would make that permanent
+        (Some(Err(e)), _) => {
+            return Err(anyhow::Error::new(e).context(format!(
+                "The list of virtual machines can't be read. Their disks are untouched. Repair {}, or move it to another folder to start a new list",
+                path.display()
+            )))
+        }
+    };
+    vms.iter_mut().for_each(refresh_running);
     Ok(vms)
 }
 
-pub fn save_vm_registry(workspace_root: &Path, vms: &[ManagedVm]) -> Result<()> {
-    let p = registry_path(workspace_root);
-    if let Some(parent) = p.parent() {
+fn save_vm_registry(workspace_root: &Path, vms: &[ManagedVm]) -> Result<()> {
+    let path = registry_path(workspace_root);
+    if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&p, serde_json::to_string_pretty(vms)?)?;
-    Ok(())
+    // Keep a damaged file for repair, and don't let it replace the good backup
+    if matches!(read_registry_file(&path)?, Some(Err(_))) {
+        let aside = (1..)
+            .map(|n| path.with_file_name(format!("vms.damaged-{}.json", n)))
+            .find(|p| !p.exists())
+            .context("No free name for the damaged list")?;
+        std::fs::rename(&path, aside).context("The damaged list of virtual machines couldn't be set aside")?;
+    }
+    odb_host::replace_file(&path, serde_json::to_string_pretty(vms)?.as_bytes())
+        .context("The list of virtual machines couldn't be saved")
 }
 
 pub fn create_managed_vm(workspace_root: &Path, req: &CreateVmRequest) -> Result<ManagedVm> {
@@ -285,6 +296,7 @@ pub fn create_managed_vm(workspace_root: &Path, req: &CreateVmRequest) -> Result
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' })
         .collect();
+    let _lock = lock_registry();
     let mut vms = load_vm_registry(workspace_root)?;
     let id = unused_vm_id(&slug, &vms, &workspace_root.join("vms"));
     let vm_dir = workspace_root.join("vms").join(&id);
@@ -312,14 +324,8 @@ pub fn create_managed_vm(workspace_root: &Path, req: &CreateVmRequest) -> Result
             if let Some(ref qi) = runtime.qemu_img_exe {
                 let fmt = if arch == "arm64" { "raw" } else { "qcow2" };
                 let mut cmd = Command::new(qi);
-                cmd.args(["create", "-f", fmt, &p.display().to_string(), &format!("{}G", req.disk_gb.max(32))])
-                    .stdin(Stdio::null());
-                #[cfg(target_os = "windows")]
-                {
-                    use std::os::windows::process::CommandExt;
-                    cmd.creation_flags(0x0800_0000);
-                }
-                let out = cmd.output()?;
+                cmd.args(["create", "-f", fmt, &p.display().to_string(), &format!("{}G", req.disk_gb.max(32))]);
+                let out = odb_host::run(&mut cmd, Duration::from_secs(120))?;
                 if !out.status.success() {
                     bail!("qemu-img create failed: {}", String::from_utf8_lossy(&out.stderr));
                 }
@@ -365,6 +371,7 @@ pub fn create_managed_vm(workspace_root: &Path, req: &CreateVmRequest) -> Result
         ssh_port,
         extra_qemu_args: Vec::new(),
         pid: None,
+        process_started: None,
         running: false,
         status_note,
     };
@@ -388,6 +395,7 @@ fn unused_vm_id(slug: &str, vms: &[ManagedVm], vms_dir: &Path) -> String {
 /// Launch a managed macOS VM natively with a desktop GUI window (no Linux / WSL required!).
 pub fn start_managed_vm_gui(workspace_root: &Path, vm_id: &str) -> Result<ManagedVm> {
     let runtime = detect_native_qemu_runtime(workspace_root);
+    let _lock = lock_registry();
     let mut vms = load_vm_registry(workspace_root)?;
     let idx = vms
         .iter()
@@ -620,54 +628,65 @@ pub fn start_managed_vm_gui(workspace_root: &Path, vm_id: &str) -> Result<Manage
         .stdout(Stdio::null())
         .stderr(Stdio::from(err_file));
 
-    let child = cmd.spawn().context("Failed to spawn native QEMU VM process")?;
+    let mut child = cmd.spawn().context("Failed to spawn native QEMU VM process")?;
     let pid = child.id();
+    let process_started = odb_host::find_process(pid).map(|p| p.started);
+    if let Some(status) = child.try_wait()? {
+        bail!("The virtual machine stopped right away ({}). {}", status, read_tail_lines(&stderr_log, 5).join(" "));
+    }
+    // Collect it when it ends. Until then, macOS and Linux keep listing it as a process
+    std::thread::spawn(move || child.wait());
     vms[idx].pid = Some(pid);
+    vms[idx].process_started = process_started.clone();
     vms[idx].running = true;
     vms[idx].status_note = format!(
         "Running natively (PID {}, GUI mode={}, SSH localhost:{})",
         pid, vm.gpu_mode, vm.ssh_port
     );
-    save_vm_registry(workspace_root, &vms)?;
+    if let Err(e) = save_vm_registry(workspace_root, &vms) {
+        // Nothing would know about it, so it could be started a second time on the same disk
+        let _ = force_off(&mut vms[idx]);
+        return Err(e);
+    }
     Ok(vms[idx].clone())
 }
 
+/// Force the VM's process to end. Fails if it's still running afterward.
+fn force_off(vm: &mut ManagedVm) -> Result<()> {
+    if let (Some(pid), Some(started)) = (vm.pid, vm.process_started.as_deref()) {
+        odb_host::stop_process(pid, started, Duration::from_secs(10)).map_err(|e| {
+            let reason = if e.kind() == std::io::ErrorKind::PermissionDenied {
+                "It was started as administrator, so restart Studio as administrator and try again"
+            } else {
+                "Its process didn't end. Try again, or restart the computer"
+            };
+            anyhow::Error::new(e).context(format!("{} is still running. {}", vm.name, reason))
+        })?;
+    }
+    vm.pid = None;
+    vm.process_started = None;
+    vm.running = false;
+    vm.status_note = "Stopped.".to_string();
+    Ok(())
+}
+
 pub fn stop_managed_vm(workspace_root: &Path, vm_id: &str) -> Result<ManagedVm> {
+    let _lock = lock_registry();
     let mut vms = load_vm_registry(workspace_root)?;
     let idx = vms
         .iter()
         .position(|v| v.id == vm_id)
         .with_context(|| format!("VM '{}' not found", vm_id))?;
-
-    if let Some(pid) = vms[idx].pid {
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            let _ = Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/F"])
-                .stdin(Stdio::null())
-                .creation_flags(0x0800_0000)
-                .output();
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).output();
-        }
-    }
-
-    vms[idx].pid = None;
-    vms[idx].running = false;
-    vms[idx].status_note = "Stopped.".to_string();
+    force_off(&mut vms[idx])?;
     save_vm_registry(workspace_root, &vms)?;
     Ok(vms[idx].clone())
 }
 
 pub fn delete_managed_vm(workspace_root: &Path, vm_id: &str, delete_files: bool) -> Result<()> {
+    let _lock = lock_registry();
     let mut vms = load_vm_registry(workspace_root)?;
     if let Some(pos) = vms.iter().position(|v| v.id == vm_id) {
-        if vms[pos].running {
-            let _ = stop_managed_vm(workspace_root, vm_id);
-        }
+        force_off(&mut vms[pos])?;
         let dir = PathBuf::from(&vms[pos].vm_dir);
         vms.remove(pos);
         save_vm_registry(workspace_root, &vms)?;
@@ -682,6 +701,7 @@ pub fn delete_managed_vm(workspace_root: &Path, vm_id: &str, delete_files: bool)
 /// Auto-discover any pre-staged VMs in `<workspace_root>/vms/` (such as `macos27-goldengate`)
 /// and register them into `vms.json` if not already tracked.
 pub fn auto_discover_and_import_vms(workspace_root: &Path) -> Result<Vec<ManagedVm>> {
+    let _lock = lock_registry();
     let mut vms = load_vm_registry(workspace_root)?;
     let vms_dir = workspace_root.join("vms");
     if let Ok(entries) = std::fs::read_dir(&vms_dir) {
@@ -739,6 +759,7 @@ pub fn auto_discover_and_import_vms(workspace_root: &Path) -> Result<Vec<Managed
                     ssh_port,
                     extra_qemu_args: Vec::new(),
                     pid: None,
+                    process_started: None,
                     running: false,
                     status_note: "Imported restored ARM64 VM (ready for native Vulkan Metal GUI launch).".to_string(),
                 });
@@ -798,6 +819,7 @@ pub fn update_managed_vm_config(
     workspace_root: &Path,
     req: &UpdateVmConfigRequest,
 ) -> Result<ManagedVm> {
+    let _lock = lock_registry();
     let mut vms = load_vm_registry(workspace_root)?;
     let idx = vms
         .iter()
@@ -974,6 +996,7 @@ pub fn inject_reims_vgpu_x86_kexts_into_efi(
 }
 
 pub fn read_vm_logs(workspace_root: &Path, vm_id: &str) -> Result<VmLogSnapshot> {
+    let _lock = lock_registry();
     let vms = load_vm_registry(workspace_root)?;
     let vm = vms
         .iter()
@@ -1024,6 +1047,88 @@ mod tests {
         delete_managed_vm(&tmp, &first.id, true).unwrap();
         assert!(!Path::new(&first.vm_dir).exists());
         assert!(Path::new(&second.vm_dir).exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn sample_vm(id: &str) -> ManagedVm {
+        ManagedVm {
+            id: id.to_string(),
+            name: id.to_string(),
+            macos_version: "sonoma-14".to_string(),
+            arch: "x86_64".to_string(),
+            gpu_mode: "headless".to_string(),
+            cpu_cores: 2,
+            memory_mb: 4096,
+            disk_gb: 32,
+            resolution: "1920x1080".to_string(),
+            vm_dir: String::new(),
+            disk_path: String::new(),
+            aux_path: None,
+            boot_img_path: None,
+            config_cpio_path: None,
+            ecid: None,
+            ssh_port: 10022,
+            extra_qemu_args: Vec::new(),
+            pid: None,
+            process_started: None,
+            running: false,
+            status_note: String::new(),
+        }
+    }
+
+    fn ids(vms: &[ManagedVm]) -> Vec<&str> {
+        vms.iter().map(|vm| vm.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_damaged_list_is_never_taken_for_an_empty_one() {
+        let tmp = std::env::temp_dir().join(format!("odb_vm_damaged_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (first, second) = (sample_vm("first"), sample_vm("second"));
+        let list = registry_path(&tmp);
+        assert!(load_vm_registry(&tmp).unwrap().is_empty());
+        save_vm_registry(&tmp, std::slice::from_ref(&first)).unwrap();
+        save_vm_registry(&tmp, &[first, second.clone()]).unwrap();
+
+        // A power cut can leave a file full of zeros. The version before it is used instead
+        std::fs::write(&list, [0u8; 64]).unwrap();
+        assert_eq!(ids(&load_vm_registry(&tmp).unwrap()), ["first"]);
+        save_vm_registry(&tmp, &[second]).unwrap();
+        assert_eq!(ids(&load_vm_registry(&tmp).unwrap()), ["second"]);
+        assert_eq!(std::fs::read(list.with_file_name("vms.damaged-1.json")).unwrap(), [0u8; 64]);
+
+        // Without a usable backup, nothing can be added or removed until it's repaired
+        std::fs::write(&list, b"[{").unwrap();
+        std::fs::write(list.with_file_name("vms.json.bak"), b"").unwrap();
+        let err = format!("{:#}", load_vm_registry(&tmp).unwrap_err());
+        assert!(err.contains("disks are untouched") && err.contains("vms.json"), "{err}");
+        assert!(delete_managed_vm(&tmp, "first", true).is_err());
+        assert_eq!(std::fs::read(&list).unwrap(), b"[{");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn another_program_with_the_saved_id_is_left_alone() {
+        let tmp = std::env::temp_dir().join(format!("odb_vm_reused_pid_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let me = std::process::id();
+
+        // This test's own process, saved with an earlier start time, and by a version that saved none
+        for started in [Some("an earlier time".to_string()), None] {
+            let mut vm = sample_vm("vm");
+            (vm.pid, vm.running, vm.process_started) = (Some(me), true, started);
+            save_vm_registry(&tmp, &[vm]).unwrap();
+            let loaded = &load_vm_registry(&tmp).unwrap()[0];
+            assert!(!loaded.running);
+            assert_eq!((loaded.pid, loaded.status_note.as_str()), (None, "Stopped."));
+            // Would end this test if it went by the ID alone
+            assert!(!stop_managed_vm(&tmp, "vm").unwrap().running);
+        }
+
+        let mut vm = sample_vm("vm");
+        (vm.pid, vm.process_started) = (Some(me), odb_host::find_process(me).map(|p| p.started));
+        save_vm_registry(&tmp, &[vm]).unwrap();
+        assert!(load_vm_registry(&tmp).unwrap()[0].running);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

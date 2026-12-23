@@ -1,3 +1,5 @@
+mod session;
+
 use odb_fetch::{DownloadSummary, MacRecoveryBoard, RECOVERY_CATALOG};
 use odb_flash::{
     ApfsFilePreview, BootConfigEditResult, BootConfigPatch, DiskRestoreSummary, DiskSnapshotInfo,
@@ -17,6 +19,7 @@ use odb_x86port::{
     DiskArchAuditReport, KernelDeltaReport, KextPreflightReport, Xnu27KitSummary,
 };
 use serde::{Deserialize, Serialize};
+use session::LongTask;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
@@ -45,14 +48,14 @@ fn err_text(e: impl std::fmt::Display) -> String {
 static WRITING_TO_DRIVE: AtomicBool = AtomicBool::new(false);
 
 /// Held for the length of a drive write. Only one can exist, and the window won't close until it's gone.
-struct DriveWrite;
+struct DriveWrite(#[allow(dead_code)] LongTask);
 
 impl DriveWrite {
     fn begin() -> Result<Self, String> {
         if WRITING_TO_DRIVE.swap(true, Ordering::SeqCst) {
             return Err("Another drive is still being written to. Wait for that to finish.".to_string());
         }
-        Ok(Self)
+        Ok(Self(LongTask::begin("Writing to a drive")))
     }
 }
 
@@ -130,24 +133,6 @@ fn ensure_catalog_file(app: &AppHandle, custom: Option<String>) -> Option<PathBu
     }
 }
 
-fn check_is_elevated() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("net")
-            .args(["session"])
-            .stdin(std::process::Stdio::null())
-            .creation_flags(0x0800_0000)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        std::env::var("USER").map(|u| u == "root").unwrap_or(false)
-    }
-}
-
 fn resolve_ws_path(app: &AppHandle, custom: Option<String>, sub: &str) -> PathBuf {
     match custom.filter(|s| !s.trim().is_empty()) {
         Some(p) => PathBuf::from(p),
@@ -167,7 +152,7 @@ async fn cmd_get_workspace_info(app: AppHandle) -> Result<WorkspaceInfo, String>
         let has_recovery = recovery_dir.join("BaseSystem.dmg").exists()
             || recovery_dir.join("RecoveryImage.dmg").exists();
         let has_image = image_path.exists();
-        let is_elevated = check_is_elevated();
+        let is_elevated = odb_host::is_elevated();
         Ok(WorkspaceInfo {
             workspace_dir: ws.display().to_string(),
             efi_dir: efi_dir.display().to_string(),
@@ -272,7 +257,9 @@ async fn cmd_synthesize_efi(
     );
 
     let app_clone = app.clone();
+    let task = LongTask::begin("Building the EFI");
     let res = tauri::async_runtime::spawn_blocking(move || {
+        let _task = task;
         let prof = odb_probe::probe_host()?;
         let _ = odb_probe::dump_firmware_tables(&out_pb.join("firmware_tables"));
         let plan = odb_solver::solve_build_plan(&prof, cat.as_deref(), &target_macos)?;
@@ -317,9 +304,13 @@ async fn cmd_fetch_recovery(
     );
     let slug_clone = os_slug.clone();
     let app_clone = app.clone();
-    let res = tauri::async_runtime::spawn_blocking(move || fetch_recovery(&app_clone, &slug_clone, &out_pb))
-        .await
-        .map_err(|e| format!("Task join error: {}", e))??;
+    let task = LongTask::begin("Downloading macOS Recovery");
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let _task = task;
+        fetch_recovery(&app_clone, &slug_clone, &out_pb)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))??;
     let _ = app.emit(
         "odb-status",
         format!("Verified {} SHA-256 chunks for {}", res.verified_chunks, res.os_slug),
@@ -409,7 +400,9 @@ async fn cmd_build_image(
         "odb-status",
         format!("Building UEFI GPT/FAT32 boot disk image at {}...", out_pb.display()),
     );
+    let task = LongTask::begin("Building the boot image");
     let res = tauri::async_runtime::spawn_blocking(move || {
+        let _task = task;
         odb_flash::build_bootable_gpt_image(
             &out_pb,
             &efi_pb,
@@ -587,7 +580,9 @@ async fn cmd_analyze_macos27(
         "odb-status",
         "Fetching macOS 27 VirtualMac2,1 kernelcache & DeviceTree via HTTP Range (~24 MB) and unpacking LZFSE IM4P...",
     );
+    let task = LongTask::begin("Analyzing macOS 27");
     let res = tauri::async_runtime::spawn_blocking(move || {
+        let _task = task;
         odb_vm::extract_and_analyze_macos27(&url, &out_dir)
     })
     .await
@@ -622,20 +617,25 @@ async fn cmd_relaunch_as_admin(app: AppHandle) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
+        let still_busy = || match session::running_tasks().first() {
+            Some(task) => Err(format!("Studio is still busy: {}. Wait for that to finish.", task)),
+            None => Ok(()),
+        };
+        still_busy()?;
         let exe = std::env::current_exe().map_err(err_text)?;
         let ps_cmd = format!(
-            "Start-Process -FilePath '{}' -Verb RunAs",
-            exe.display().to_string().replace('\'', "''")
+            "Start-Process -FilePath '{}' -ArgumentList '{}' -Verb RunAs",
+            exe.display().to_string().replace('\'', "''"),
+            session::WAIT_FLAG
         );
-        let status = std::process::Command::new("powershell")
+        // No time limit: this waits for the user to answer Windows
+        let status = std::process::Command::new(odb_host::powershell_exe())
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
             .creation_flags(0x0800_0000)
             .status()
             .map_err(|e| format!("Failed to trigger UAC elevation: {}", e))?;
         if status.success() {
-            if WRITING_TO_DRIVE.load(Ordering::SeqCst) {
-                return Err("A drive is still being written to. Wait for that to finish.".to_string());
-            }
+            still_busy()?;
             app.exit(0);
             Ok("Relaunching OpenDarwinBoot Studio as Administrator...".to_string())
         } else {
@@ -711,7 +711,9 @@ async fn cmd_export_drive_file(
     let dest = export_destination(&app, &file_path, "exported_file.bin");
     let dest_clone = dest.clone();
     let _ = app.emit("odb-status", format!("Exporting {}...", file_path));
+    let task = LongTask::begin("Exporting a file");
     let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let _task = task;
         odb_flash::export_drive_file(&device_path, partition_number, vol, &file_path, &dest_clone)
     })
     .await
@@ -739,7 +741,9 @@ async fn cmd_export_drive_folder(
     let dest = export_destination(&app, &folder_path, "whole-volume");
     let dest_clone = dest.clone();
     let _ = app.emit("odb-status", format!("Exporting folder {}...", folder_path));
+    let task = LongTask::begin("Exporting a folder");
     let report = tauri::async_runtime::spawn_blocking(move || {
+        let _task = task;
         odb_flash::export_drive_folder(&device_path, partition_number, vol, &folder_path, &dest_clone)
     })
     .await
@@ -916,7 +920,9 @@ async fn cmd_backup_esp(app: AppHandle, device_path: String) -> Result<EspBackup
         format!("Backing up EFI bootloader partition from {}...", device_path),
     );
     let dev = device_path.clone();
+    let task = LongTask::begin("Backing up the bootloader");
     let res = tauri::async_runtime::spawn_blocking(move || {
+        let _task = task;
         odb_flash::backup_esp_bootloader(&dev, &backups_dir)
     })
     .await
@@ -991,7 +997,9 @@ async fn cmd_backup_macos(
     let app_clone = app.clone();
     let dev = device_path.clone();
     let mode_clone = mode.clone();
+    let task = LongTask::begin("Backing up macOS");
     let res = tauri::async_runtime::spawn_blocking(move || {
+        let _task = task;
         odb_flash::backup_macos_drive(&dev, &mode_clone, &backups_dir, |msg| {
             let _ = app_clone.emit("odb-status", msg);
             let _ = app_clone.emit("backup-progress", msg);
@@ -1149,10 +1157,14 @@ async fn cmd_create_managed_vm(
         "odb-status",
         format!("Creating managed macOS VM '{}' ({})...", req.name, req.macos_version),
     );
-    let res = tauri::async_runtime::spawn_blocking(move || odb_vm::create_managed_vm(&ws, &req))
-        .await
-        .map_err(|e| format!("Task join error: {}", e))?
-        .map_err(err_text)?;
+    let task = LongTask::begin("Creating a virtual machine");
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let _task = task;
+        odb_vm::create_managed_vm(&ws, &req)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(err_text)?;
     let _ = app.emit(
         "odb-status",
         format!("Created VM '{}' ({} / {})", res.name, res.arch, res.gpu_mode),
@@ -1344,9 +1356,10 @@ async fn cmd_build_complete_installer(
         None => None,
     };
     let app_clone = app.clone();
+    let task = LongTask::begin("Building the installer");
 
     let res = tauri::async_runtime::spawn_blocking(move || -> Result<CompleteInstallerSummary, String> {
-        let _writing = writing;
+        let _held = (task, writing);
         let step = |id: &str, message: String| {
             let _ = app_clone.emit("build-step", serde_json::json!({ "id": id, "message": message }));
             let _ = app_clone.emit("odb-status", message);
@@ -1549,17 +1562,19 @@ async fn cmd_x86_audit_disk(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        // Closing mid-write would leave a drive that doesn't boot
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(session::menu).on_menu_event(session::on_menu_event);
+    builder
+        .plugin(session::one_window())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if WRITING_TO_DRIVE.load(Ordering::SeqCst) {
-                    api.prevent_close();
-                    let _ = window.emit("close-blocked", ());
-                }
+                session::on_close_requested(window, api);
             }
         })
         .invoke_handler(tauri::generate_handler![
+            session::cmd_close_question_shown,
+            session::cmd_close_anyway,
             cmd_get_workspace_info,
             cmd_relaunch_as_admin,
             cmd_default_export_path,
