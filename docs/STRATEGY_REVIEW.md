@@ -43,7 +43,7 @@ for this review.
 | Cards physically checked | RTX 5060, with RTX 5070 and 5080 reported working. Turing, Ampere and Ada are marked pending | RTX 5070 Ti |
 | macOS | 15.5 or later, and 26. Its kits for older versions are experimental and had not been run on a card | 13.7.8 |
 | Metal | Yes, Metal 3 | No. The accelerator kext is at v0.2.3 and has no Metal driver |
-| Licence | GPL-3.0-only now. Releases up to 3.4.1 are PolyForm Noncommercial | MIT or GPL-2.0-only |
+| License | GPL-3.0-only now. Releases up to 3.4.1 are PolyForm Noncommercial | MIT or GPL-2.0-only |
 | Processor | Intel. AMD isn't listed as supported | Intel tested |
 
 The project looked at this on 2 December. NullMoth's macOS 13 kit refused to load on 13.7.8 because it
@@ -58,10 +58,10 @@ of its least-supported version. Its supported versions, 15.5 and 26, don't appea
   5070 Ti and 1660 Ti results upstream. Keep OpenDarwinNV as a research project.
 - **If it doesn't:** write down why. Those reasons become the case for OpenDarwinNV, and its to-do list.
 
-OpenDarwinNV still has things of its own: it works on macOS 13, it is small, and its licence is more
+OpenDarwinNV still has things of its own: it works on macOS 13, it is small, and its license is more
 permissive. Writing it to learn is a good enough reason too. It just shouldn't be what the app waits for.
 
-**Licences:** GPL-3.0-only code can't be copied into this repository under its current terms. Linking to
+**Licenses:** GPL-3.0-only code can't be copied into this repository under its current terms. Linking to
 NullMoth's own download avoids that. If any code in `OpenDarwinNVAccel` was adapted from NullMoth, sort
 that out before merging.
 

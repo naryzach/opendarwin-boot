@@ -1,7 +1,7 @@
 # macOS Gemini Handoff — `Ryan-i9` Bare-Metal Bring-Up & RTX 5070 Ti (`GB203`) Driver R&D
 
 **Generated:** 2026-11-28 (from Windows host agent, repo tag `v0.4.3+`)  
-**Repository:** `https://github.com/naryzach/opendarwin-boot` (Tailnet push: `https://github.com/naryzach/opendarwin-boot.git`)
+**Repository:** `https://github.com/naryzach/opendarwin-boot` (Tailnet push: `http://<forgejo-tailnet-ip>:3000/user/opendarwin-boot.git`)
 
 ---
 

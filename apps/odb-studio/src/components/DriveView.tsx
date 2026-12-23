@@ -4,7 +4,7 @@ import { fmtBytes, plural } from "../lib/format";
 import type { Drive } from "../lib/types";
 import { Tag } from "./ui";
 
-/** A drive's partitions to scale, so it can be recognised before it's erased. */
+/** A drive's partitions to scale, so it can be recognized before it's erased. */
 export function DriveBar({ drive }: { drive: Drive }) {
   const segments = driveSegments(drive);
   if (segments.length === 0) return <p className="muted small">No partitions found</p>;

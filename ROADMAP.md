@@ -35,7 +35,7 @@ This roadmap unifies two sequential, tightly coupled tracks:
 ## Detailed Milestone Breakdown (Track 1: `M0`–`M6`)
 
 ### Milestone 0: Proxmox Testbed, Dynamic VFIO & Monterey Harness (Weeks 1–2)
-**Objective:** Establish a zero-friction kernel development loop on `pve` (`100.64.0.124`) where LXC `201` (`gpu`) remains intact during normal homelab operation and can be cleanly toggled to `vfio-pci` for VM testing, with <10s snapshot-revert and full serial/MMIO tracing.
+**Objective:** Establish a zero-friction kernel development loop on `pve` (`<pve-ip>`) where LXC `201` (`gpu`) remains intact during normal homelab operation and can be cleanly toggled to `vfio-pci` for VM testing, with <10s snapshot-revert and full serial/MMIO tracing.
 
 - [ ] **M0.1 — Dynamic VFIO Toggle & Clean VBIOS Dump on `pve`:**
   - Verify `AMD-Vi` IOMMU isolation (Group 9: `01:00.0` `10de:2182`, `.1` `10de:1aeb`, `.2` `10de:1aec`, `.3` `10de:1aed`).

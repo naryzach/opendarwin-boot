@@ -113,7 +113,6 @@ pub fn detect_native_qemu_runtime(workspace_root: &Path) -> NativeVmRuntime {
         local_app.join("reims-ctl/qemu/current/bin"),
         home.join(".local/share/reims-ctl/qemu/current/bin"),
         home.join("reims-vgpu/build/qemu"),
-        PathBuf::from(r"C:\Users\you\reims-vgpu\build\qemu"),
         PathBuf::from("/opt/opendarwin-vmapple/bin"),
         PathBuf::from(r"C:\Program Files\qemu"),
         PathBuf::from("/usr/bin"),
@@ -138,7 +137,6 @@ pub fn detect_native_qemu_runtime(workspace_root: &Path) -> NativeVmRuntime {
     let reims_rom_path = find_first_existing(&[
         workspace_root.join("runtime/ReimsGraphics.rom"),
         home.join("reims-vgpu/firmware/prebuilt/ReimsGraphics.rom"),
-        PathBuf::from(r"C:\Users\you\reims-vgpu\firmware\prebuilt\ReimsGraphics.rom"),
     ]);
 
     let ambrosia_bin_path = find_first_existing(&[
