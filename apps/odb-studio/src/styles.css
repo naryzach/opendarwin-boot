@@ -280,6 +280,10 @@ main {
   gap: 8px 16px;
 }
 
+.panel-foot p {
+  margin-top: 8px;
+}
+
 .panel-foot {
   padding-top: 16px;
   border-top: 1px solid var(--line);
@@ -576,10 +580,35 @@ fieldset:disabled {
   margin-top: 4px;
 }
 
-.job-bar {
+/* Stays in view, so a result isn't missed at the top of a long page */
+.status-area {
   position: sticky;
   top: 0;
   z-index: 2;
+}
+
+.notices {
+  max-height: 40vh;
+  padding: 12px 32px;
+  overflow-y: auto;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.notices > * {
+  max-width: 876px;
+  margin: 0 auto;
+}
+
+.notices > * + * {
+  margin-top: 8px;
+}
+
+.notices > .link {
+  display: block;
+}
+
+.job-bar {
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
@@ -595,7 +624,7 @@ fieldset:disabled {
   font-variant-numeric: tabular-nums;
 }
 
-.job-text span:last-child:not(.spinner) {
+.job-text span:not(.spinner) {
   color: var(--muted);
 }
 
@@ -1215,6 +1244,17 @@ fieldset:disabled {
   color: var(--muted);
 }
 
+.file-list .more-rows {
+  padding: 10px 8px;
+  color: var(--muted);
+}
+
+.file-list .more-rows button {
+  display: inline;
+  width: auto;
+  padding: 0;
+}
+
 .file-list button > span {
   flex: 1;
   overflow: hidden;
@@ -1262,8 +1302,8 @@ fieldset:disabled {
 
 @media (max-width: 760px) {
   .shell {
-    display: block;
-    height: auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
 
   .sidebar {
@@ -1290,6 +1330,12 @@ fieldset:disabled {
     padding: 20px 16px 40px;
   }
 
+  .notices,
+  .job-text {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
   .facts > div {
     grid-template-columns: 1fr;
     gap: 0;
@@ -1301,5 +1347,27 @@ fieldset:disabled {
 
   .explorer-side {
     width: 130px;
+  }
+}
+
+/* Windows contrast themes drop background colors, which are all that mark these */
+@media (forced-colors: active) {
+  .drive-bar,
+  .drive-legend i,
+  .job-bar progress {
+    forced-color-adjust: none;
+  }
+
+  .sidebar nav button[aria-current],
+  .explorer-side button[aria-current="true"],
+  .file-list button[aria-current="true"],
+  .choices label.chosen,
+  .drive-option.chosen {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .banner {
+    border: 1px solid CanvasText;
   }
 }

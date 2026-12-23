@@ -1,15 +1,35 @@
 import type { Drive } from "./types.ts";
 
+export interface DriveChoices {
+  usable: Drive[];
+  /** Same model, size and serial number as another connected drive, so a write could hit either one. */
+  lookalikes: Drive[];
+  /** The system didn't report enough to recognize them again. */
+  unidentified: Drive[];
+}
+
+/** Keep only drives that can be told apart. The check before a write compares fingerprints, so it can't separate twins. */
+function choices(candidates: Drive[], connected: Drive[]): DriveChoices {
+  const twin = (d: Drive) => connected.some((other) => other !== d && other.fingerprint === d.fingerprint);
+  const named = candidates.filter((d) => d.fingerprint !== "");
+  return {
+    usable: named.filter((d) => !twin(d)),
+    lookalikes: named.filter(twin),
+    unidentified: candidates.filter((d) => d.fingerprint === ""),
+  };
+}
+
 /** Drives that may be erased: USB drives, plus non-USB Mac drives when the user asks to see them. */
-export function eraseTargets(drives: Drive[], includeInternalMac: boolean): Drive[] {
-  return drives.filter(
-    (d) => !d.is_system_disk && d.fingerprint !== "" && (d.safe_to_flash || (includeInternalMac && d.has_macos_partitions)),
+export function eraseChoices(drives: Drive[], includeInternalMac: boolean): DriveChoices {
+  const allowed = drives.filter(
+    (d) => !d.is_system_disk && (d.safe_to_flash || (includeInternalMac && d.has_macos_partitions)),
   );
+  return choices(allowed, drives);
 }
 
 /** Drives a backup could be written to. */
-export function restoreTargets(drives: Drive[]): Drive[] {
-  return drives.filter((d) => !d.is_system_disk && d.fingerprint !== "");
+export function restoreChoices(drives: Drive[], fits: (drive: Drive) => boolean): DriveChoices {
+  return choices(drives.filter((d) => !d.is_system_disk && fits(d)), drives);
 }
 
 /**

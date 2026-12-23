@@ -91,9 +91,8 @@ export function VerdictPanel({ compact }: { compact?: boolean }) {
 }
 
 /** How the boot drive will be set up, where that asks something of the user. */
-export function PlanNotes() {
-  const { plan } = useStudio();
-  if (!plan?.warnings_and_actions.length) return null;
+export function PlanNotes({ plan }: { plan: BuildPlan }) {
+  if (plan.warnings_and_actions.length === 0) return null;
   return (
     <>
       <h3>How macOS will be set up here</h3>

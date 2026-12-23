@@ -16,8 +16,10 @@
         "title": "OpenDarwinBoot Studio",
         "width": 1240,
         "height": 820,
-        "minWidth": 960,
-        "minHeight": 640
+        "minWidth": 720,
+        "minHeight": 480,
+        "center": true,
+        "preventOverflow": true
       }
     ],
     "security": {

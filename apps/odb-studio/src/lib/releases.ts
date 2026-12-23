@@ -31,6 +31,11 @@ export function releaseLabel(value: string): string {
   return VM_RELEASES.find((r) => r.value === value)?.label ?? value;
 }
 
+/** Name suggested for a new virtual machine, for example "macOS Tahoe". */
+export function vmName(value: string): string {
+  return releaseLabel(value).replace(/^macOS [\d.]+ /, "macOS ").replace(" (ARM)", "");
+}
+
 /** Match a version such as "13.7.8" to the release it belongs to. */
 export function releaseForVersion(version?: string | null): Release | undefined {
   if (!version) return undefined;

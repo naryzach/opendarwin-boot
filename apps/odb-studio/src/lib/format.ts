@@ -15,6 +15,21 @@ export function fmtDate(epochSecs: number | null | undefined): string {
   return new Date(epochSecs * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
+export function fmtDuration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s} s`;
+  const minutes = Math.round(s / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const rest = minutes % 60;
+  return `${Math.floor(minutes / 60)} h${rest ? ` ${rest} min` : ""}`;
+}
+
+/** Seconds left at the average speed so far, or null while it's too early to say. */
+export function secondsLeft(done: number, total: number, elapsed: number): number | null {
+  if (elapsed < 5 || done <= 0 || total <= 0 || done > total) return null;
+  return (elapsed / done) * (total - done);
+}
+
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
 }

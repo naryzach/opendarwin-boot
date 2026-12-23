@@ -69,7 +69,7 @@ export function Modal(props: {
         </button>
       </header>
       <div className="modal-body">
-        <Notices after={seen} />
+        <Notices after={seen} inDialog />
         {props.children}
       </div>
       {props.footer && <footer className="modal-foot">{props.footer}</footer>}
@@ -147,7 +147,7 @@ export function Banner(props: {
  * Results and errors, kept until dismissed so a long message can be read and copied.
  * A dialog covers the page's own list, so it shows the ones that arrived `after` it opened.
  */
-export function Notices({ after = 0 }: { after?: number }) {
+export function Notices({ after = 0, inDialog }: { after?: number; inDialog?: boolean }) {
   const { notices, dismiss } = useStudio();
   return (
     <>
@@ -158,8 +158,14 @@ export function Notices({ after = 0 }: { after?: number }) {
           title={n.title}
           actions={
             <>
-              {n.action && (
-                <button className="btn small" onClick={n.action.run}>
+              {n.action && !(inDialog && n.action.changesPage) && (
+                <button
+                  className="btn small"
+                  onClick={() => {
+                    n.action?.run();
+                    if (n.action?.changesPage) dismiss(n.id);
+                  }}
+                >
                   {n.action.label}
                 </button>
               )}

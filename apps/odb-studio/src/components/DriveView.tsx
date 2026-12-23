@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
-import { driveSegments } from "../lib/drives";
+import { driveSegments, type DriveChoices } from "../lib/drives";
 import { fmtBytes, plural } from "../lib/format";
 import type { Drive } from "../lib/types";
-import { Tag } from "./ui";
+import { Banner, Tag } from "./ui";
 
 /** A drive's partitions to scale, so it can be recognized before it's erased. */
 export function DriveBar({ drive }: { drive: Drive }) {
@@ -76,13 +76,24 @@ export function DrivePicker(props: {
 }
 
 /** Drives that were left out of a list because a write couldn't be tied to them safely. */
-export function UnidentifiedNote({ drives }: { drives: Drive[] }) {
-  const count = drives.filter((d) => !d.is_system_disk && d.fingerprint === "").length;
-  if (count === 0) return null;
+export function LeftOutNote({ choices: { lookalikes, unidentified } }: { choices: DriveChoices }) {
+  const count = unidentified.length;
   return (
-    <p className="muted small">
-      {plural(count, "drive isn't", "drives aren't")} listed because the system didn't report enough detail to identify{" "}
-      {count === 1 ? "it" : "them"}. Try another USB port, then refresh.
-    </p>
+    <>
+      {lookalikes.length > 0 && (
+        <Banner tone="warn" title="Some connected drives can't be told apart">
+          <p>
+            They report the same model, size and serial number: {[...new Set(lookalikes.map((d) => d.model.trim()))].join(", ")}.
+            Unplug all but the one you want, then refresh.
+          </p>
+        </Banner>
+      )}
+      {count > 0 && (
+        <p className="muted small">
+          {plural(count, "drive isn't", "drives aren't")} listed because the system didn't report enough detail to identify{" "}
+          {count === 1 ? "it" : "them"}. Try another USB port, then refresh.
+        </p>
+      )}
+    </>
   );
 }

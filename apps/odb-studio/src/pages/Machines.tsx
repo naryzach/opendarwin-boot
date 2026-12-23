@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Banner, ConfirmDialog, Empty, Field, Icon, Modal, RefreshButton, Tag, type ConfirmRequest } from "../components/ui";
 import { errorText, fmtBytes } from "../lib/format";
-import { VM_RELEASES, releaseLabel } from "../lib/releases";
+import { VM_RELEASES, releaseLabel, vmName } from "../lib/releases";
 import { useStudio } from "../lib/studio";
 import type { ManagedVm, VmLogs, VmRuntime } from "../lib/types";
 
@@ -12,8 +12,10 @@ const GPU_LABEL: Record<string, string> = {
   headless: "No display",
 };
 
+const POLL_MS = 10_000;
+
 export function Machines() {
-  const { run, busy, notify } = useStudio();
+  const { page, run, busy, notify } = useStudio();
   const [runtime, setRuntime] = useState<VmRuntime | null>(null);
   const [vms, setVms] = useState<ManagedVm[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -21,26 +23,45 @@ export function Machines() {
   const [logs, setLogs] = useState<{ vm: ManagedVm; data: VmLogs } | null>(null);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
 
+  const [refreshing, setRefreshing] = useState(false);
+  const pending = useRef(0);
+  const latest = useRef(0);
+
   const refresh = useCallback(async () => {
+    const id = ++latest.current;
+    pending.current++;
     try {
-      const [rt, list] = await Promise.all([
-        invoke<VmRuntime>("cmd_detect_native_vm_runtime"),
-        invoke<ManagedVm[]>("cmd_list_managed_vms"),
-      ]);
-      setRuntime(rt);
+      const list = await invoke<ManagedVm[]>("cmd_list_managed_vms");
+      // A slow answer must not undo a newer one
+      if (id !== latest.current) return;
       setVms(list);
       setError(null);
     } catch (e) {
-      setError(errorText(e));
+      if (id === latest.current) setError(errorText(e));
+    } finally {
+      pending.current--;
     }
   }, []);
 
-  useEffect(() => {
-    void refresh();
-    // A VM can be closed from its own window
-    const timer = setInterval(() => void refresh(), 10_000);
-    return () => clearInterval(timer);
+  /** Also look for QEMU again. That only changes when something is installed, so polling leaves it out. */
+  const refreshAll = useCallback(async () => {
+    setRefreshing(true);
+    const look = invoke<VmRuntime>("cmd_detect_native_vm_runtime")
+      .then(setRuntime)
+      .catch((e) => setError(errorText(e)));
+    await Promise.all([look, refresh()]);
+    setRefreshing(false);
   }, [refresh]);
+
+  useEffect(() => {
+    if (page !== "vms") return;
+    void refreshAll();
+    // A VM can be closed from its own window
+    const timer = setInterval(() => {
+      if (!document.hidden && pending.current === 0) void refresh();
+    }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [page, refresh, refreshAll]);
 
   async function act(vm: ManagedVm, label: string, command: string) {
     await run(`vm-${vm.id}`, `${label} ${vm.name}`, () => invoke(command, { vmId: vm.id }));
@@ -52,6 +73,21 @@ export function Machines() {
       invoke<VmLogs>("cmd_read_vm_logs", { vmId: vm.id }),
     );
     if (data) setLogs({ vm, data });
+  }
+
+  function askStop(vm: ManagedVm) {
+    setConfirm({
+      title: `Force ${vm.name} off?`,
+      tone: "danger",
+      confirmLabel: "Force off",
+      body: (
+        <p>
+          This is like pulling the power cord: unsaved work is lost, and the virtual disk can be damaged. If macOS still
+          responds, shut it down from its Apple menu instead.
+        </p>
+      ),
+      onConfirm: () => void act(vm, "Turning off", "cmd_stop_managed_vm"),
+    });
   }
 
   function askDelete(vm: ManagedVm) {
@@ -95,7 +131,7 @@ export function Machines() {
         <div className="panel-head">
           <h2>Your virtual machines</h2>
           <div className="inline">
-            <RefreshButton onClick={() => void refresh()} />
+            <RefreshButton onClick={() => void refreshAll()} busy={refreshing} />
             <button className="btn primary small" onClick={() => setEditing("new")}>
               New virtual machine
             </button>
@@ -131,8 +167,8 @@ export function Machines() {
                 </p>
                 <div className="row-actions">
                   {vm.running ? (
-                    <button className="btn small" disabled={!!doing} onClick={() => void act(vm, "Stopping", "cmd_stop_managed_vm")}>
-                      Stop
+                    <button className="btn small" disabled={!!doing} onClick={() => askStop(vm)}>
+                      Force off
                     </button>
                   ) : (
                     <button className="btn small primary" disabled={!!doing} onClick={() => void act(vm, "Starting", "cmd_start_managed_vm")}>
@@ -178,6 +214,7 @@ export function Machines() {
       {editing && (
         <VmDialog
           vm={editing === "new" ? null : editing}
+          others={vms?.filter((v) => editing === "new" || v.id !== editing.id) ?? []}
           hasGpu={runtime?.has_reims_vgpu ?? false}
           onClose={() => setEditing(null)}
           onSaved={refresh}
@@ -211,11 +248,17 @@ function Ability({ ok, children }: { ok: boolean; children: React.ReactNode }) {
 const RESOLUTIONS = ["1280x800", "1920x1080", "2560x1440", "3840x2160"];
 
 /** One form for both creating and changing a VM, so the two can't drift apart. */
-function VmDialog(props: { vm: ManagedVm | null; hasGpu: boolean; onClose: () => void; onSaved: () => Promise<void> }) {
+function VmDialog(props: {
+  vm: ManagedVm | null;
+  others: ManagedVm[];
+  hasGpu: boolean;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
   const { vm } = props;
   const { run, busy, notify } = useStudio();
   const [form, setForm] = useState({
-    name: vm?.name ?? "macOS Tahoe",
+    name: vm?.name ?? vmName("tahoe-26"),
     macos_version: vm?.macos_version ?? "tahoe-26",
     arch: vm?.arch ?? "auto",
     gpu_mode: vm?.gpu_mode ?? (props.hasGpu ? "reims-vgpu" : "vmware-svga"),
@@ -238,11 +281,12 @@ function VmDialog(props: { vm: ManagedVm | null; hasGpu: boolean; onClose: () =>
       {(id) => <input id={id} spellCheck={false} value={form[key]} onChange={set(key)} />}
     </Field>
   );
-  const number = (key: Key, label: string, min: number, max: number) => (
+  const number = (key: Key, label: string, min: number, max: number, step: number | "any" = 1) => (
     <Field label={label} hint={`${min} to ${max}`}>
-      {(id) => <input id={id} type="number" required min={min} max={max} value={form[key]} onChange={set(key)} />}
+      {(id) => <input id={id} type="number" required min={min} max={max} step={step} value={form[key]} onChange={set(key)} />}
     </Field>
   );
+  const portUser = vm && props.others.find((other) => other.ssh_port === Number(form.ssh_port));
 
   async function save() {
     const shared = {
@@ -301,7 +345,19 @@ function VmDialog(props: { vm: ManagedVm | null; hasGpu: boolean; onClose: () =>
           </Field>
           <Field label="macOS release">
             {(id) => (
-              <select id={id} value={form.macos_version} onChange={set("macos_version")}>
+              <select
+                id={id}
+                value={form.macos_version}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  // The suggested name follows the release until the user types their own
+                  setForm((f) => ({
+                    ...f,
+                    macos_version: next,
+                    name: !vm && f.name === vmName(f.macos_version) ? vmName(next) : f.name,
+                  }));
+                }}
+              >
                 {VM_RELEASES.map((r) => (
                   <option key={r.value} value={r.value}>
                     {r.label}
@@ -319,16 +375,26 @@ function VmDialog(props: { vm: ManagedVm | null; hasGpu: boolean; onClose: () =>
               </select>
             )}
           </Field>
-          <Field label="Graphics">
+          <Field
+            label="Graphics"
+            hint={
+              form.gpu_mode === "reims-vgpu" && !props.hasGpu
+                ? "Accelerated graphics isn't installed, so the basic display is used."
+                : undefined
+            }
+          >
             {(id) => (
               <select id={id} value={form.gpu_mode} onChange={set("gpu_mode")}>
                 <option value="reims-vgpu">Accelerated (reims-vgpu)</option>
                 <option value="vmware-svga">Basic display</option>
+                {!["reims-vgpu", "vmware-svga"].includes(form.gpu_mode) && (
+                  <option value={form.gpu_mode}>{GPU_LABEL[form.gpu_mode] ?? form.gpu_mode}</option>
+                )}
               </select>
             )}
           </Field>
           {number("cpu_cores", "Processor cores", 2, 32)}
-          {number("memory_gb", "Memory (GB)", 4, 64)}
+          {number("memory_gb", "Memory (GB)", 4, 64, "any")}
           {!vm && number("disk_gb", "Disk (GB)", 32, 4096)}
           <Field label="Screen size">
             {(id) => (
@@ -360,11 +426,16 @@ function VmDialog(props: { vm: ManagedVm | null; hasGpu: boolean; onClose: () =>
             </div>
           </details>
         )}
+        {portUser && (
+          <p className="error-text" role="alert">
+            {portUser.name} already uses SSH port {portUser.ssh_port}. Choose another, or the two can't run together.
+          </p>
+        )}
         <div className="modal-actions">
           <button type="button" className="btn" onClick={props.onClose}>
             Cancel
           </button>
-          <button className="btn primary" disabled={!!busy("vm-save")}>
+          <button className="btn primary" disabled={!!busy("vm-save") || !!portUser}>
             {vm ? "Save settings" : "Create"}
           </button>
         </div>

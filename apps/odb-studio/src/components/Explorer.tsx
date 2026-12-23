@@ -18,6 +18,9 @@ const SHORTCUTS = {
   efi: ["/", "/EFI", "/EFI/OC", "/EFI/OC/Kexts", "/EFI/OC/ACPI"],
 };
 
+/** Rows drawn at once. Some macOS folders hold tens of thousands of files, which would freeze the window. */
+const ROWS = 500;
+
 export function Explorer({ target, onClose }: { target: ExplorerTarget; onClose: () => void }) {
   const { run, busy, notify, openFolder, isAdmin, relaunchAsAdmin } = useStudio();
   const device = target.kind === "drive" ? target.drive.device_path : target.path;
@@ -34,6 +37,8 @@ export function Explorer({ target, onClose }: { target: ExplorerTarget; onClose:
   const [sort, setSort] = useState<"name" | "size">("name");
   const [file, setFile] = useState<FilePreview | null>(null);
   const [view, setView] = useState<"text" | "hex">("text");
+  const [rows, setRows] = useState(ROWS);
+  const list = useRef<HTMLDivElement>(null);
   const request = useRef(0);
   const fileRequest = useRef(0);
 
@@ -76,6 +81,11 @@ export function Explorer({ target, onClose }: { target: ExplorerTarget; onClose:
     // Only when the explorer opens
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    setRows(ROWS);
+    if (list.current) list.current.scrollTop = 0;
+  }, [listing, filter, sort]);
 
   const args = { devicePath: device, partitionNumber: place.partition, volumeIndex: place.volume ?? 0 };
 
@@ -225,14 +235,14 @@ export function Explorer({ target, onClose }: { target: ExplorerTarget; onClose:
             </Banner>
           )}
 
-          <div className={`file-list ${loading ? "loading" : ""}`} aria-busy={loading}>
+          <div ref={list} className={`file-list ${loading ? "loading" : ""}`} aria-busy={loading}>
             {crumbs.length > 0 && (
               <button onClick={() => void open({ ...place, path: parent })}>
                 <Icon name="up" size={16} />
                 <span>Parent folder</span>
               </button>
             )}
-            {entries.map((e) => (
+            {entries.slice(0, rows).map((e) => (
               <button
                 key={`${e.inode}-${e.name}`}
                 aria-current={file?.path === joinPath(place.path, e.name)}
@@ -245,6 +255,14 @@ export function Explorer({ target, onClose }: { target: ExplorerTarget; onClose:
                 <small>{e.kind === "dir" ? "" : fmtBytes(e.size_bytes)}</small>
               </button>
             ))}
+            {entries.length > rows && (
+              <div className="more-rows">
+                Showing {rows.toLocaleString()} of {entries.length.toLocaleString()}. Filter to narrow it down, or{" "}
+                <button className="link" onClick={() => setRows(rows + ROWS)}>
+                  show {Math.min(ROWS, entries.length - rows)} more
+                </button>
+              </div>
+            )}
             {!loading && !error && entries.length === 0 && (
               <Empty title={filter ? "Nothing matches the filter" : "This folder is empty"}>
                 {!filter && listing?.note}

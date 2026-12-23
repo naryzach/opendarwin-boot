@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { BootSettings } from "../components/BootSettings";
-import { DriveBar, DrivePicker, DriveTitle, UnidentifiedNote } from "../components/DriveView";
+import { DriveBar, DrivePicker, DriveTitle, LeftOutNote } from "../components/DriveView";
 import { Explorer, type ExplorerTarget } from "../components/Explorer";
 import {
   Banner,
@@ -14,7 +14,7 @@ import {
   Toggle,
   type ConfirmRequest,
 } from "../components/ui";
-import { originalDrive, restoreTargets } from "../lib/drives";
+import { originalDrive, restoreChoices } from "../lib/drives";
 import { errorText, fmtBytes, fmtDate, plural } from "../lib/format";
 import { macosName } from "../lib/releases";
 import { DRIVE_TASK, useStudio } from "../lib/studio";
@@ -39,7 +39,7 @@ const KIND_LABEL: Record<Backup["kind"], string> = {
 };
 
 export function Drives() {
-  const { drives, drivesError, refreshDrives, busy, isAdmin, relaunchAsAdmin, run, notify, openFolder } = useStudio();
+  const { page, drives, drivesError, refreshDrives, busy, isAdmin, relaunchAsAdmin, run, notify, openFolder } = useStudio();
   const [backups, setBackups] = useState<Backup[] | null>(null);
   const [backupsError, setBackupsError] = useState<string | null>(null);
   const [explorer, setExplorer] = useState<ExplorerTarget | null>(null);
@@ -69,11 +69,8 @@ export function Drives() {
   }, []);
 
   useEffect(() => {
-    void refreshBackups();
-    if (!drives && !drivesError) void refreshDrives();
-    // Only when the page opens
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (page === "drives") void refreshBackups();
+  }, [page, refreshBackups]);
 
   async function backUpBootloader(drive: Drive) {
     await run(DRIVE_TASK, `Backing up the bootloader on ${drive.model}`, async () => {
@@ -306,18 +303,19 @@ function RestoreDialog(props: {
   const { backup } = props;
   const { drives, refreshDrives, run, notify, busy } = useStudio();
   const whole = backup.kind === "disk";
-  const targets = useMemo(() => {
-    const all = restoreTargets(drives ?? []);
-    return backup.kind === "disk"
-      ? all.filter((d) => d.size_bytes >= backup.data.disk_size_bytes)
-      : all.filter((d) => d.has_efi_partition);
-  }, [drives, backup]);
-  const original = originalDrive(targets, backup.data.drive_fingerprint);
+  const targets = useMemo(
+    () =>
+      restoreChoices(drives ?? [], (d) =>
+        backup.kind === "disk" ? d.size_bytes >= backup.data.disk_size_bytes : d.has_efi_partition,
+      ),
+    [drives, backup],
+  );
+  const original = originalDrive(targets.usable, backup.data.drive_fingerprint);
   const [picked, setPicked] = useState<string | null>(null);
   const [verify, setVerify] = useState(true);
   const [phrase, setPhrase] = useState("");
   const value = picked ?? original?.fingerprint ?? "";
-  const drive = targets.find((d) => d.fingerprint === value);
+  const drive = targets.usable.find((d) => d.fingerprint === value);
   const ready = !!drive && !busy(DRIVE_TASK) && (!whole || phrase.trim().toUpperCase() === "RESTORE");
 
   // Drives may have been swapped since the list was made
@@ -377,7 +375,7 @@ function RestoreDialog(props: {
         </p>
         {!drives ? (
           <Empty title="Looking for drives…" />
-        ) : targets.length === 0 ? (
+        ) : targets.usable.length === 0 ? (
           <Empty title="No suitable drive connected">
             {backup.kind === "disk"
               ? `It has to hold at least ${fmtBytes(backup.data.disk_size_bytes)}, and can't be this computer's system drive.`
@@ -386,13 +384,13 @@ function RestoreDialog(props: {
         ) : (
           <DrivePicker
             name="restore-target"
-            drives={targets}
+            drives={targets.usable}
             value={value}
             onChange={setPicked}
             note={(d) => d.fingerprint === original?.fingerprint && <Tag tone="ok">This backup came from this drive</Tag>}
           />
         )}
-        {drives && <UnidentifiedNote drives={drives} />}
+        <LeftOutNote choices={targets} />
         {drive && original?.fingerprint !== drive.fingerprint && (
           <Banner tone="warn" title="This backup came from another drive">
             <p>It was made from {backup.data.drive_model}. Check that you chose the right one.</p>

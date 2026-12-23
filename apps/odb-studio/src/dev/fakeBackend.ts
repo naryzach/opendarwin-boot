@@ -2,7 +2,7 @@
  * Made-up data for working on the interface in a normal browser (`npm run dev`).
  * Nothing here can reach a real drive, and production builds don't include it.
  *
- * Add `?case=` to the address to see other situations: blocked, empty, standard, errors.
+ * Add `?case=` to the address to see other situations: blocked, empty, standard, errors, twins, blank.
  */
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -68,6 +68,10 @@ const drives: Drive[] = [
     ],
   },
 ];
+
+if (scenario === "twins") {
+  drives.push({ ...drives[2], device_path: "\\\\.\\PhysicalDrive3" });
+}
 
 function plan(target: string): BuildPlan {
   const blocked = scenario === "blocked";
@@ -150,7 +154,7 @@ const handlers: Record<string, (args: Args) => unknown> = {
     if (scenario === "errors") throw "Couldn't read the hardware list: access denied";
     return {
       hostname: "EXAMPLE-PC", os_host: "windows", arch: "x86_64",
-      cpu: [{ name: "Intel Core i7-12700", vendor: "GenuineIntel", cores: 12, logical_processors: 20 }],
+      cpu: scenario === "blank" ? [] : [{ name: "Intel Core i7-12700", vendor: "GenuineIntel", cores: 12, logical_processors: 20 }],
       board: { manufacturer: "Example", product: "Q670 Board", bios_version: "1.2.3" },
       gpus: [{ name: "NVIDIA GeForce RTX 3060", vendor_id: "10de", device_id: "2504" }, { name: "Intel UHD Graphics 770", vendor_id: "8086", device_id: "4680" }],
       windows_fast_startup_enabled: true,
@@ -231,6 +235,7 @@ const handlers: Record<string, (args: Args) => unknown> = {
         { index: 1, name: "Macintosh HD - Data", role: "Data", alloc_bytes: 80 * GB, encrypted: true },
       ] },
       entries: [
+        ...(a.path === "/Library" ? Array.from({ length: 1300 }, (_, i) => ({ name: `item-${i + 1}.plist`, inode: 1000 + i, kind: "file", size_bytes: i * 900 })) : []),
         ...(depth < 4 ? names.map((name, i) => ({ name: depth ? `${name} ${depth}` : name, inode: i + 2, kind: "dir" })) : []),
         { name: "notes.txt", inode: 90, kind: "file", size_bytes: 1834 },
         { name: "a-very-long-file-name-that-has-to-be-shortened-somewhere-in-the-list.dat", inode: 91, kind: "file", size_bytes: 88 * 1024 ** 2 },

@@ -12,13 +12,23 @@ export interface Notice {
   title: string;
   /** Extra lines, shown as a list. */
   details?: string[];
-  action?: { label: string; run: () => void };
+  /** `changesPage` dismisses the notice once used, and keeps the button out of dialogs, which belong to one page. */
+  action?: { label: string; run: () => void; changesPage?: boolean };
+}
+
+export interface Job {
+  label: string;
+  /** When it started, in milliseconds. */
+  started: number;
 }
 
 export interface Progress {
   phase: "writing" | "verifying" | "downloading";
   done: number;
   total: number;
+  /** When this phase started and how far along it was then, for estimating the time left. */
+  started: number;
+  from: number;
 }
 
 export type Folder = "workspace" | "efi" | "backups" | "exports";
@@ -49,7 +59,7 @@ interface Studio {
   run: <T>(key: string, label: string, task: () => Promise<T>) => Promise<T | undefined>;
   /** What a task key is busy with, if anything. */
   busy: (key: string) => string | undefined;
-  jobs: Record<string, string>;
+  jobs: Record<string, Job>;
   progress: Progress | null;
   /** Latest message from the backend, while something is running. */
   status: string;
@@ -75,6 +85,14 @@ export function useStudio(): Studio {
 /** Task key shared by everything that writes to a drive or to the EFI folder. */
 export const DRIVE_TASK = "drive";
 
+/** Short reads. They aren't worth announcing, and nothing is lost if they're cut off. */
+export function isQuick(key: string): boolean {
+  return ["scan", "drives", "read-file", "relaunch"].includes(key) || key.startsWith("open-");
+}
+
+/** How old the drive list may be, in milliseconds, before opening a page that shows it fetches a new one. */
+const DRIVES_MAX_AGE = 20_000;
+
 export function StudioProvider({ children }: { children: ReactNode }) {
   const [page, setPage] = useState<Page>("home");
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
@@ -84,7 +102,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [release, setRelease] = useState("tahoe-26");
   const [drives, setDrives] = useState<Drive[] | null>(null);
   const [drivesError, setDrivesError] = useState<string | null>(null);
-  const [jobs, setJobs] = useState<Record<string, string>>({});
+  const [jobs, setJobs] = useState<Record<string, Job>>({});
   const [progress, setProgress] = useState<Progress | null>(null);
   const [status, setStatus] = useState("");
   const [buildStep, setBuildStep] = useState<string | null>(null);
@@ -92,6 +110,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [log, setLog] = useState<string[]>([]);
   const nextId = useRef(1);
   const running = useRef(new Set<string>());
+  const drivesListedAt = useRef(0);
 
   const addLog = useCallback((message: string) => {
     setLog((prev) => [`${new Date().toLocaleTimeString()}  ${message}`, ...prev].slice(0, 300));
@@ -100,8 +119,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const notify = useCallback(
     (notice: Omit<Notice, "id">) => {
       const id = nextId.current++;
-      addLog([notice.title, ...(notice.details ?? [])].join(" / "));
-      setNotices((prev) => [{ ...notice, id }, ...prev].slice(0, 5));
+      const text = (n: Omit<Notice, "id">) => [n.title, ...(n.details ?? [])].join(" / ");
+      addLog(text(notice));
+      // A repeat moves to the top instead of piling up
+      setNotices((prev) => [{ ...notice, id }, ...prev.filter((n) => text(n) !== text(notice))].slice(0, 5));
     },
     [addLog],
   );
@@ -110,8 +131,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const run = useCallback(
     async <T,>(key: string, label: string, task: () => Promise<T>): Promise<T | undefined> => {
       if (running.current.has(key)) return undefined;
+      // Messages from earlier reads would look like they belong to this task
+      if (running.current.size === 0) setStatus("");
       running.current.add(key);
-      setJobs((prev) => ({ ...prev, [key]: label }));
+      setJobs((prev) => ({ ...prev, [key]: { label, started: Date.now() } }));
       try {
         return await task();
       } catch (e) {
@@ -129,7 +152,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     },
     [notify],
   );
-  const busy = useCallback((key: string) => jobs[key], [jobs]);
+  const busy = useCallback((key: string) => jobs[key]?.label, [jobs]);
 
   const refreshWorkspace = useCallback(async () => {
     try {
@@ -149,13 +172,26 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         setDrives(null);
         setDrivesError(errorText(e));
       }
+      drivesListedAt.current = Date.now();
     });
   }, [run]);
+
+  // Drives come and go while other pages are open
+  useEffect(() => {
+    if (page !== "boot" && page !== "drives") return;
+    if (running.current.has(DRIVE_TASK) || Date.now() - drivesListedAt.current < DRIVES_MAX_AGE) return;
+    void refreshDrives();
+  }, [page, refreshDrives]);
 
   const scan = useCallback(async () => {
     await run("scan", "Checking this computer", async () => {
       try {
-        setProfile(await invoke<HardwareProfile>("cmd_probe_host"));
+        const found = await invoke<HardwareProfile>("cmd_probe_host");
+        // The backend reports a failed query as a computer with no parts, and a plan for that would be wrong
+        if (found.cpu.length === 0) {
+          throw "The hardware list came back empty. Try again. If it keeps happening, security software may be blocking PowerShell, or a device name may have characters Studio can't read.";
+        }
+        setProfile(found);
         setScanError(null);
       } catch (e) {
         setProfile(null);
@@ -184,8 +220,16 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }, [profile, release]);
 
   const relaunchAsAdmin = useCallback(() => {
+    if ([...running.current].some((key) => !isQuick(key))) {
+      notify({
+        tone: "warn",
+        title: "Studio is still working",
+        details: ["Restarting now would cut that off. Try again when it has finished."],
+      });
+      return;
+    }
     void run("relaunch", "Restarting as administrator", () => invoke("cmd_relaunch_as_admin"));
-  }, [run]);
+  }, [run, notify]);
 
   const turnOffFastStartup = useCallback(() => {
     void run("fast-startup", "Turning off Fast Startup", async () => {
@@ -203,6 +247,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refreshWorkspace();
     void scan();
+    const track = (next: Pick<Progress, "phase" | "done" | "total">) =>
+      setProgress((prev) =>
+        prev && prev.phase === next.phase && next.done >= prev.done
+          ? { ...prev, ...next }
+          : { ...next, started: Date.now(), from: next.done },
+      );
     const listeners: Promise<UnlistenFn>[] = [
       listen<string>("odb-status", (e) => {
         setStatus(e.payload);
@@ -213,10 +263,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         setBuildStep(e.payload.id);
         setProgress(null);
       }),
-      listen<Progress>("flash-progress", (e) => setProgress(e.payload)),
-      listen<{ done: number; total: number }>("download-progress", (e) =>
-        setProgress({ phase: "downloading", ...e.payload }),
+      listen<Pick<Progress, "phase" | "done" | "total">>("flash-progress", ({ payload: { phase, done, total } }) =>
+        track({ phase, done, total }),
       ),
+      listen<{ done: number; total: number }>("download-progress", (e) => track({ phase: "downloading", ...e.payload })),
       listen("close-blocked", () =>
         notify({
           tone: "warn",
@@ -227,6 +277,18 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     ];
     return () => listeners.forEach((l) => void l.then((stop) => stop()));
   }, [addLog, notify, refreshWorkspace, scan]);
+
+  // Faults outside a page's own drawing code would otherwise leave no trace
+  useEffect(() => {
+    const onError = (e: ErrorEvent) => addLog(`Interface error: ${e.message}`);
+    const onRejection = (e: PromiseRejectionEvent) => addLog(`Interface error: ${errorText(e.reason)}`);
+    window.addEventListener("error", onError);
+    window.addEventListener("unhandledrejection", onRejection);
+    return () => {
+      window.removeEventListener("error", onError);
+      window.removeEventListener("unhandledrejection", onRejection);
+    };
+  }, [addLog]);
 
   const value = useMemo<Studio>(
     () => ({

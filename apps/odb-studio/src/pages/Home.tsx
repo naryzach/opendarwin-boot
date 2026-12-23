@@ -10,10 +10,10 @@ const TASKS: { page: Page; icon: IconName; title: string; text: string }[] = [
   { page: "vms", icon: "vm", title: "Run macOS in a window", text: "Create and start virtual machines on this PC." },
 ];
 
-export function ReleaseSelect({ id }: { id?: string }) {
+export function ReleaseSelect({ id, disabled }: { id?: string; disabled?: boolean }) {
   const { release, setRelease } = useStudio();
   return (
-    <select id={id} aria-label="macOS release" value={release} onChange={(e) => setRelease(e.target.value)}>
+    <select id={id} aria-label="macOS release" value={release} disabled={disabled} onChange={(e) => setRelease(e.target.value)}>
       {RELEASES.map((r) => (
         <option key={r.value} value={r.value}>
           {r.label}
@@ -96,7 +96,7 @@ export function Home() {
               </div>
             )}
           </dl>
-          <PlanNotes />
+          {plan && <PlanNotes plan={plan} />}
           {plan && plan.hardware_compatibility.length > 0 && <HardwareTable plan={plan} />}
         </section>
       )}

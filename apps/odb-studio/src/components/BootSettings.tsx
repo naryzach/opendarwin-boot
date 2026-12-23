@@ -37,11 +37,11 @@ export function BootSettings({ drive, onClose }: { drive: Drive; onClose: () => 
   const working = !!busy(DRIVE_TASK);
 
   const load = useCallback(async () => {
+    setError(null);
     try {
       const c = await invoke<EspBootConfig>("cmd_inspect_esp", { devicePath: drive.device_path });
       setConfig(c);
       setValues(valuesOf(c));
-      setError(null);
     } catch (e) {
       setError(errorText(e));
     }
@@ -76,6 +76,16 @@ export function BootSettings({ drive, onClose }: { drive: Drive; onClose: () => 
   const original = config && valuesOf(config);
   const changed = values && original ? FIELDS.filter((f) => values[f.key].trim() !== original[f.key]) : [];
   const emptied = changed.find((f) => f.key !== "boot_args" && !values?.[f.key].trim());
+
+  function close() {
+    if (changed.length === 0) return onClose();
+    setConfirm({
+      title: "Close without saving?",
+      confirmLabel: "Discard changes",
+      body: <p>You changed {changed.map((f) => f.label).join(", ")}, and that isn't on the drive yet.</p>,
+      onConfirm: onClose,
+    });
+  }
 
   function askSave() {
     if (!values) return;
@@ -139,7 +149,7 @@ export function BootSettings({ drive, onClose }: { drive: Drive; onClose: () => 
   }
 
   return (
-    <Modal title="Boot settings" onClose={onClose} size="wide">
+    <Modal title="Boot settings" onClose={close} size="wide">
       <DriveTitle drive={drive} />
 
       {drive.fingerprint === "" && (
@@ -148,7 +158,15 @@ export function BootSettings({ drive, onClose }: { drive: Drive; onClose: () => 
         </Banner>
       )}
       {error && (
-        <Banner tone="error" title="The EFI partition couldn't be read">
+        <Banner
+          tone="error"
+          title="The EFI partition couldn't be read"
+          actions={
+            <button className="btn small" onClick={() => void load()}>
+              Try again
+            </button>
+          }
+        >
           <p>{error}</p>
         </Banner>
       )}

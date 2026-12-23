@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { DriveBar, DrivePicker, DriveTitle, UnidentifiedNote } from "../components/DriveView";
+import { DriveBar, DrivePicker, DriveTitle, LeftOutNote } from "../components/DriveView";
 import { PlanNotes, VerdictPanel } from "../components/Plan";
 import { Banner, ConfirmDialog, Empty, Field, Icon, Lines, RefreshButton, Toggle, type ConfirmRequest } from "../components/ui";
-import { eraseTargets } from "../lib/drives";
+import { eraseChoices } from "../lib/drives";
 import { fmtBytes } from "../lib/format";
 import { releaseLabel } from "../lib/releases";
 import { DRIVE_TASK, useStudio } from "../lib/studio";
-import type { InstallerSummary, SynthSummary } from "../lib/types";
+import type { BuildPlan, InstallerSummary, SynthSummary } from "../lib/types";
 import { ReleaseSelect } from "./Home";
 
 type Output = "usb" | "file" | "efi";
@@ -18,11 +18,19 @@ const OUTPUTS: { value: Output; title: string; text: string }[] = [
   { value: "efi", title: "EFI folder only", text: "Just the bootloader files" },
 ];
 
-type Result = { kind: "installer"; summary: InstallerSummary } | { kind: "efi"; summary: SynthSummary };
+/** What a build was started with. The choices on the page can change before it finishes. */
+interface Build {
+  output: Output;
+  recovery: boolean;
+  release: string;
+  plan: BuildPlan;
+}
+
+type Result = Build & ({ kind: "installer"; summary: InstallerSummary } | { kind: "efi"; summary: SynthSummary });
 
 export function BootDrive() {
   const studio = useStudio();
-  const { release, plan, drives, drivesError, refreshDrives, isAdmin, relaunchAsAdmin, run, busy } = studio;
+  const { page, setPage, release, plan, drives, drivesError, refreshDrives, isAdmin, relaunchAsAdmin, run, busy, notify } = studio;
   const [output, setOutput] = useState<Output>("usb");
   const [recovery, setRecovery] = useState(true);
   const [vmKexts, setVmKexts] = useState(false);
@@ -31,30 +39,55 @@ export function BootDrive() {
   const [format, setFormat] = useState<"img" | "iso">("img");
   const [filePath, setFilePath] = useState("");
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
+  const [build, setBuild] = useState<Build | null>(null);
   const [result, setResult] = useState<Result | null>(null);
+  const pathEdited = useRef(false);
+  const pageNow = useRef(page);
+  useEffect(() => {
+    pageNow.current = page;
+  }, [page]);
 
   const working = !!busy(DRIVE_TASK);
-  const targets = useMemo(() => eraseTargets(drives ?? [], showInternal), [drives, showInternal]);
-  const drive = targets.find((d) => d.fingerprint === target);
+  const targets = useMemo(() => eraseChoices(drives ?? [], showInternal), [drives, showInternal]);
+  const drive = targets.usable.find((d) => d.fingerprint === target);
   const os = releaseLabel(release);
   const blockers = plan?.readiness.blockers ?? [];
 
   useEffect(() => {
-    if (output === "usb" && !drives && !drivesError) void refreshDrives();
-  }, [output, drives, drivesError, refreshDrives]);
-
-  useEffect(() => {
     let current = true;
     invoke<string>("cmd_default_export_path", { targetMacos: release, format })
-      .then((p) => current && setFilePath(p))
+      .then((p) => {
+        if (!current) return;
+        // Keep a path the user typed, apart from matching its ending to the file type
+        setFilePath((typed) => (pathEdited.current && typed.trim() ? typed.replace(/\.(img|iso)$/i, `.${format}`) : p));
+      })
       .catch(() => undefined);
     return () => {
       current = false;
     };
   }, [release, format]);
 
-  async function buildInstaller() {
+  async function track(started: Build, task: () => Promise<Result | undefined>) {
     setResult(null);
+    setBuild(started);
+    const finished = await task();
+    setBuild(null);
+    if (finished) {
+      setResult(finished);
+      if (pageNow.current !== "boot") {
+        const problems = problemsIn(finished).length > 0;
+        notify({
+          tone: problems ? "warn" : "ok",
+          title: resultTitle(finished),
+          details: problems ? ["There are things to check before you use it."] : undefined,
+          action: { label: "Show result", run: () => setPage("boot"), changesPage: true },
+        });
+      }
+    }
+    void studio.refreshWorkspace();
+  }
+
+  async function buildInstaller(started: Build): Promise<Result | undefined> {
     const label = drive && output === "usb" ? `Writing the boot drive to ${drive.model}` : "Building the image";
     const summary = await run(DRIVE_TASK, label, () =>
       invoke<InstallerSummary>("cmd_build_complete_installer", {
@@ -67,16 +100,14 @@ export function BootDrive() {
         allowMacosDrive: output === "usb" && !!drive && !drive.safe_to_flash,
       }),
     );
-    if (summary) setResult({ kind: "installer", summary });
     if (output === "usb") {
       setTarget("");
       void refreshDrives();
     }
-    void studio.refreshWorkspace();
+    return summary && { ...started, kind: "installer", summary };
   }
 
-  async function buildEfi() {
-    setResult(null);
+  async function buildEfi(started: Build): Promise<Result | undefined> {
     const summary = await run(DRIVE_TASK, "Building the EFI folder", async () => {
       const s = await invoke<SynthSummary>("cmd_synthesize_efi", {
         targetMacos: release,
@@ -87,8 +118,13 @@ export function BootDrive() {
       if (vmKexts) await invoke("cmd_inject_vm_gpu_kexts", { efiDir: null });
       return s;
     });
-    if (summary) setResult({ kind: "efi", summary });
-    void studio.refreshWorkspace();
+    return summary && { ...started, kind: "efi", summary };
+  }
+
+  function begin() {
+    if (!plan) return;
+    const started = { output, recovery, release, plan };
+    void track(started, () => (output === "efi" ? buildEfi(started) : buildInstaller(started)));
   }
 
   const blockedNote = blockers.length > 0 && (
@@ -104,7 +140,7 @@ export function BootDrive() {
         tone: "danger",
         phrase: "ERASE",
         confirmLabel: "Erase and write",
-        onConfirm: () => void buildInstaller(),
+        onConfirm: begin,
         body: (
           <>
             <p>Everything on this drive will be lost. This can't be undone.</p>
@@ -127,11 +163,11 @@ export function BootDrive() {
       setConfirm({
         title: "Build it anyway?",
         confirmLabel: "Build anyway",
-        onConfirm: () => void (output === "efi" ? buildEfi() : buildInstaller()),
+        onConfirm: begin,
         body: blockedNote,
       });
     } else {
-      void (output === "efi" ? buildEfi() : buildInstaller());
+      begin();
     }
   }
 
@@ -144,7 +180,7 @@ export function BootDrive() {
       <section className="panel">
         <div className="panel-head">
           <h2>macOS release</h2>
-          <ReleaseSelect />
+          <ReleaseSelect disabled={!!build} />
         </div>
         <VerdictPanel compact />
       </section>
@@ -202,12 +238,12 @@ export function BootDrive() {
                 <p>{drivesError}</p>
               </Banner>
             )}
-            {drives && targets.length === 0 && (
+            {drives && targets.usable.length + targets.lookalikes.length === 0 && (
               <Empty title="No USB drive found">Plug one in, then refresh.</Empty>
             )}
             {!drives && !drivesError && <Empty title="Looking for drives…" />}
-            <DrivePicker drives={targets} value={target} onChange={setTarget} name="erase-target" />
-            {drives && <UnidentifiedNote drives={drives} />}
+            <DrivePicker drives={targets.usable} value={target} onChange={setTarget} name="erase-target" />
+            <LeftOutNote choices={targets} />
             <Toggle
               checked={showInternal}
               onChange={(on) => {
@@ -230,8 +266,22 @@ export function BootDrive() {
                 </select>
               )}
             </Field>
-            <Field label="Save as" wide hint="In Rufus, choose DD mode when writing this file to a USB drive.">
-              {(id) => <input id={id} value={filePath} onChange={(e) => setFilePath(e.target.value)} />}
+            <Field
+              label="Save as"
+              wide
+              hint="A file that's already there is replaced. In Rufus, choose DD mode when writing this file to a USB drive."
+            >
+              {(id) => (
+                <input
+                  id={id}
+                  spellCheck={false}
+                  value={filePath}
+                  onChange={(e) => {
+                    pathEdited.current = true;
+                    setFilePath(e.target.value);
+                  }}
+                />
+              )}
             </Field>
           </fieldset>
         )}
@@ -244,31 +294,37 @@ export function BootDrive() {
 
         <div className="panel-foot">
           <button className={`btn ${output === "usb" ? "danger" : "primary"}`} disabled={!canStart} onClick={start}>
-            {working ? "Working…" : action}
+            {build ? "Working…" : action}
           </button>
+          {working && !build && <p className="muted small">This can start when the current task finishes: {busy(DRIVE_TASK)}.</p>}
         </div>
       </section>
 
-      {working && <BuildProgress withRecovery={recovery} withFlash={output === "usb"} efiOnly={output === "efi"} />}
+      {build && <BuildProgress build={build} />}
       {result && <BuildResult result={result} />}
       {confirm && <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />}
     </>
   );
 }
 
-/** Bring something that has just appeared into view. */
+/** Bring something new into view, once. If another page is open, that waits until this one is back. */
 function useReveal<T extends HTMLElement>() {
+  const { page } = useStudio();
   const ref = useRef<T>(null);
+  const shown = useRef(false);
   useEffect(() => {
+    if (page !== "boot" || shown.current) return;
+    shown.current = true;
     ref.current?.scrollIntoView({ block: "nearest" });
-  }, []);
+  }, [page]);
   return ref;
 }
 
-function BuildProgress(props: { withRecovery: boolean; withFlash: boolean; efiOnly: boolean }) {
+function BuildProgress({ build }: { build: Build }) {
   const { buildStep, busy, status } = useStudio();
   const ref = useReveal<HTMLElement>();
-  if (props.efiOnly || !buildStep) {
+  const withFlash = build.output === "usb";
+  if (build.output === "efi" || !buildStep) {
     return (
       <section className="panel" role="status" ref={ref}>
         <h2>{busy(DRIVE_TASK)}</h2>
@@ -279,9 +335,9 @@ function BuildProgress(props: { withRecovery: boolean; withFlash: boolean; efiOn
   const steps = [
     { id: "plan", label: "Check this PC" },
     { id: "efi", label: "Build OpenCore" },
-    ...(props.withRecovery ? [{ id: "recovery", label: "Download the macOS installer" }] : []),
+    ...(build.recovery ? [{ id: "recovery", label: "Download the macOS installer" }] : []),
     { id: "image", label: "Build the image" },
-    ...(props.withFlash ? [{ id: "flash", label: "Write and check the drive" }] : []),
+    ...(withFlash ? [{ id: "flash", label: "Write and check the drive" }] : []),
   ];
   const at = steps.findIndex((s) => s.id === buildStep);
   return (
@@ -295,27 +351,34 @@ function BuildProgress(props: { withRecovery: boolean; withFlash: boolean; efiOn
           </li>
         ))}
       </ol>
-      {props.withFlash && <p className="muted">Keep the drive plugged in and this window open.</p>}
+      {withFlash && <p className="muted">Keep the drive plugged in and this window open.</p>}
     </section>
   );
 }
 
+function problemsIn(result: Result): string[] {
+  if (result.kind === "installer") return result.summary.warnings;
+  const { ocvalidate_passed, ocvalidate_output, missing, warnings } = result.summary;
+  return [
+    ...(ocvalidate_passed === false ? [`OpenCore's own check found problems: ${ocvalidate_output ?? ""}`] : []),
+    ...missing.map((m) => `Left out ${m.name}: ${m.reason}`),
+    ...warnings,
+  ];
+}
+
+function resultTitle(result: Result): string {
+  const what = result.kind === "efi" ? "EFI folder" : result.summary.flashed_device ? "boot drive" : "image";
+  return `The ${what} for ${releaseLabel(result.release)} is ready`;
+}
+
 function BuildResult({ result }: { result: Result }) {
-  const { plan, openFolder } = useStudio();
+  const { openFolder } = useStudio();
   const ref = useReveal<HTMLElement>();
+  const { plan } = result;
   const efi = result.kind === "efi" ? result.summary : null;
   const installer = result.kind === "installer" ? result.summary : null;
-  const problems = [
-    ...(efi?.ocvalidate_passed === false ? [`OpenCore's own check found problems: ${efi.ocvalidate_output ?? ""}`] : []),
-    ...(efi?.missing.map((m) => `Left out ${m.name}: ${m.reason}`) ?? []),
-    ...(efi?.warnings ?? []),
-    ...(installer?.warnings ?? []),
-  ];
-  const title = efi
-    ? "The EFI folder is ready"
-    : installer?.flashed_device
-      ? "The boot drive is ready"
-      : "The image is ready";
+  const problems = problemsIn(result);
+  const title = resultTitle(result);
   return (
     <section className="panel" ref={ref}>
       <Banner
@@ -337,7 +400,7 @@ function BuildResult({ result }: { result: Result }) {
           </p>
         )}
       </Banner>
-      {plan && plan.bios_checklist.length > 0 && (
+      {plan.bios_checklist.length > 0 && (
         <>
           <h3>Before you start from it, set these in the BIOS</h3>
           <ul className="checklist">
@@ -347,7 +410,7 @@ function BuildResult({ result }: { result: Result }) {
           </ul>
         </>
       )}
-      <PlanNotes />
+      <PlanNotes plan={plan} />
     </section>
   );
 }

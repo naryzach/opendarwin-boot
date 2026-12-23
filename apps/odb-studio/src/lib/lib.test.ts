@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { driveSegments, eraseTargets, originalDrive, restoreTargets } from "./drives.ts";
-import { fmtBytes, joinPath } from "./format.ts";
-import { RELEASES, macosName, releaseForVersion } from "./releases.ts";
+import { driveSegments, eraseChoices, originalDrive, restoreChoices } from "./drives.ts";
+import { fmtBytes, fmtDuration, joinPath, secondsLeft } from "./format.ts";
+import { RELEASES, macosName, releaseForVersion, vmName } from "./releases.ts";
 import type { Drive } from "./types.ts";
 
 const GB = 1024 ** 3;
@@ -32,9 +32,22 @@ test("only identified, non-system drives can be erased", () => {
   const internalMac = drive({ safe_to_flash: false, has_macos_partitions: true, fingerprint: "mac" });
   const internalData = drive({ safe_to_flash: false, fingerprint: "data" });
   const all = [system, unidentified, internalMac, internalData, usb];
-  assert.deepEqual(eraseTargets(all, false), [usb]);
-  assert.deepEqual(eraseTargets(all, true), [internalMac, usb]);
-  assert.deepEqual(restoreTargets(all), [internalMac, internalData, usb]);
+  assert.deepEqual(eraseChoices(all, false).usable, [usb]);
+  assert.deepEqual(eraseChoices(all, false).unidentified, [unidentified]);
+  assert.deepEqual(eraseChoices(all, true).usable, [internalMac, usb]);
+  assert.deepEqual(restoreChoices(all, () => true).usable, [internalMac, internalData, usb]);
+  assert.deepEqual(restoreChoices(all, (d) => d.has_macos_partitions).usable, [internalMac]);
+});
+
+test("drives that look the same are never offered", () => {
+  const first = drive({ fingerprint: "twin", device_path: "\\\\.\\PhysicalDrive2" });
+  const second = drive({ fingerprint: "twin", device_path: "\\\\.\\PhysicalDrive3" });
+  const other = drive({ fingerprint: "other" });
+  assert.deepEqual(eraseChoices([first, second, other], false), { usable: [other], lookalikes: [first, second], unidentified: [] });
+  assert.deepEqual(restoreChoices([first, second], () => true).usable, []);
+  // A twin counts even when it couldn't be chosen itself
+  const hidden = drive({ fingerprint: "twin", safe_to_flash: false });
+  assert.deepEqual(eraseChoices([first, hidden], false).usable, []);
 });
 
 test("a backup is matched to its drive and not to its device path", () => {
@@ -71,7 +84,23 @@ test("installed versions map to the right release", () => {
   assert.equal(releaseForVersion(null), undefined);
   assert.equal(macosName("13.7.8", "22H730"), "macOS 13.7.8 Ventura (22H730)");
   assert.equal(macosName("10.15.7"), "macOS 10.15.7 Catalina");
+  assert.equal(vmName("tahoe-26"), "macOS Tahoe");
+  assert.equal(vmName("catalina-10.15"), "macOS Catalina");
+  assert.equal(vmName("goldengate-27"), "macOS Golden Gate");
   assert.ok(!RELEASES.some((r) => r.value === "goldengate-27"), "macOS 27 can't start on a PC");
+});
+
+test("the time left is estimated only once there's enough to go on", () => {
+  assert.equal(secondsLeft(100, 1000, 2), null, "too early");
+  assert.equal(secondsLeft(0, 1000, 60), null, "nothing done");
+  assert.equal(secondsLeft(500, 0, 60), null, "unknown size");
+  assert.equal(secondsLeft(250, 1000, 10), 30);
+  assert.equal(secondsLeft(1000, 1000, 10), 0);
+  assert.equal(fmtDuration(42), "42 s");
+  assert.equal(fmtDuration(59.7), "1 min");
+  assert.equal(fmtDuration(150), "3 min");
+  assert.equal(fmtDuration(3600), "1 h");
+  assert.equal(fmtDuration(4500), "1 h 15 min");
 });
 
 test("sizes and paths are readable", () => {
