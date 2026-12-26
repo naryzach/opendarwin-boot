@@ -1,7 +1,11 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::process::Command;
+use std::time::Duration;
+
+/// Longest wait for the whole hardware list. It takes some seconds on most PCs.
+const HARDWARE_LIMIT: Duration = Duration::from_secs(120);
+const QUERY_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CpuInfo {
@@ -104,9 +108,7 @@ pub fn probe_host() -> Result<HardwareProfile> {
 }
 
 fn run_cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
-    Command::new(program)
-        .args(args)
-        .output()
+    odb_host::run_tool(program, args, HARDWARE_LIMIT)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -320,17 +322,14 @@ $usb = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'USB\VI
 } | ConvertTo-Json -Depth 5 -Compress
 "#;
 
-    let mut cmd = Command::new("powershell");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
-        .stdin(std::process::Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let out = cmd.output()?;
-
-    let raw: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    let out = odb_host::powershell(ps_script, HARDWARE_LIMIT).context("This computer's hardware couldn't be read")?;
+    // An empty answer must not pass for a computer without a processor or graphics card
+    let raw: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).with_context(|| {
+        format!(
+            "Windows didn't report this computer's hardware. {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )
+    })?;
 
     let mut cpus = Vec::new();
     if let Some(arr) = raw.get("cpu").and_then(|v| v.as_array()) {
@@ -427,18 +426,6 @@ $usb = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'USB\VI
     })
 }
 
-fn run_hidden_powershell(script: &str) -> Result<std::process::Output> {
-    let mut cmd = Command::new("powershell");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .stdin(std::process::Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    Ok(cmd.output()?)
-}
-
 /// Checks whether Windows Fast Startup (`HiberbootEnabled = 1`) is enabled in the registry.
 /// Fast Startup leaves Intel CNVi Wi-Fi cards (AC-9560 / AX201 / AX211) in a Windows-locked
 /// firmware/power state so macOS AirportItlwm shows Wi-Fi stuck Off after rebooting from Windows.
@@ -446,8 +433,9 @@ pub fn check_windows_fast_startup() -> Option<bool> {
     if !cfg!(target_os = "windows") {
         return None;
     }
-    let out = run_hidden_powershell(
+    let out = odb_host::powershell(
         "(Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power' -Name HiberbootEnabled -ErrorAction SilentlyContinue).HiberbootEnabled",
+        QUERY_LIMIT,
     )
     .ok()?;
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -464,8 +452,9 @@ pub fn disable_windows_fast_startup() -> Result<String> {
     if !cfg!(target_os = "windows") {
         return Ok("Not applicable on non-Windows host.".to_string());
     }
-    let out = run_hidden_powershell(
+    let out = odb_host::powershell(
         "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power' -Name HiberbootEnabled -Value 0 -Type DWord -Force",
+        QUERY_LIMIT,
     )?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();

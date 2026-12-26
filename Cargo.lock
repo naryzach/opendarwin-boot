@@ -580,6 +580,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "num-bigint"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
+dependencies = [
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
+name = "num-integer"
+version = "0.1.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -612,6 +631,7 @@ version = "0.5.4"
 dependencies = [
  "anyhow",
  "flate2",
+ "num-bigint",
  "serde",
  "serde_json",
  "sha2",
@@ -627,9 +647,14 @@ dependencies = [
  "fatfs",
  "flate2",
  "fscommon",
+ "odb-host",
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "odb-host"
+version = "0.5.4"
 
 [[package]]
 name = "odb-kc"
@@ -647,6 +672,7 @@ name = "odb-probe"
 version = "0.5.4"
 dependencies = [
  "anyhow",
+ "odb-host",
  "serde",
  "serde_json",
 ]
@@ -666,11 +692,14 @@ name = "odb-synth"
 version = "0.5.4"
 dependencies = [
  "anyhow",
+ "odb-fetch",
+ "odb-host",
  "odb-probe",
  "odb-solver",
  "serde",
  "serde_json",
- "ureq",
+ "sha1",
+ "sha2",
  "zip",
 ]
 
@@ -679,6 +708,7 @@ name = "odb-vm"
 version = "0.5.4"
 dependencies = [
  "anyhow",
+ "odb-host",
  "odb-kc",
  "odb-solver",
  "serde",
@@ -845,6 +875,17 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]

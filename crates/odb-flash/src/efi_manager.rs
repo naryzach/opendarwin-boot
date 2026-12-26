@@ -1,5 +1,5 @@
 use crate::apfs::{format_hex_dump, ApfsContainerListing, ApfsDirEntry, ApfsFilePreview, ApfsReader};
-use crate::{list_target_drives, run_hidden_powershell};
+use crate::list_target_drives;
 use anyhow::{bail, Context, Result};
 use fatfs::{FileSystem, FsOptions};
 use fscommon::StreamSlice;
@@ -169,40 +169,130 @@ pub struct DriveBrowseResult {
     pub note: String,
 }
 
-fn extract_xml_tag_after_key(xml: &str, key: &str, tag: &str) -> Option<String> {
+/// Where a key's value sits in a plist (tags included) and its decoded text.
+///
+/// The value has to come straight after its key. Searching further ahead would read, or worse
+/// overwrite, the next setting whenever this one is written as an empty `<string/>`.
+fn find_plist_value(xml: &str, key: &str, tag: &str) -> Option<(std::ops::Range<usize>, String)> {
     let needle = format!("<key>{}</key>", key);
-    let idx = xml.find(&needle)?;
-    let rest = &xml[idx + needle.len()..];
-    let open = format!("<{}>", tag);
-    let close = format!("</{}>", tag);
-    let s1 = rest.find(&open)?;
-    let s2 = rest[s1 + open.len()..].find(&close)?;
-    Some(rest[s1 + open.len()..s1 + open.len() + s2].trim().to_string())
+    let (open, close) = (format!("<{}>", tag), format!("</{}>", tag));
+    let empties = [format!("<{}/>", tag), format!("<{} />", tag)];
+    let mut from = 0;
+    while let Some(found) = xml[from..].find(&needle) {
+        let after = from + found + needle.len();
+        let start = xml.len() - xml[after..].trim_start().len();
+        let rest = &xml[start..];
+        if let Some(empty) = empties.iter().find(|e| rest.starts_with(e.as_str())) {
+            return Some((start..start + empty.len(), String::new()));
+        }
+        if rest.starts_with(&open) {
+            let end = rest.find(&close)?;
+            return Some((start..start + end + close.len(), xml_unescape(rest[open.len()..end].trim())));
+        }
+        from = after;
+    }
+    None
 }
 
-fn replace_xml_tag_after_key(xml: &str, key: &str, tag: &str, new_val: &str) -> Option<String> {
-    let needle = format!("<key>{}</key>", key);
-    let idx = xml.find(&needle)?;
-    let rest_start = idx + needle.len();
-    let rest = &xml[rest_start..];
-    let open = format!("<{}>", tag);
-    let close = format!("</{}>", tag);
-    let s1 = rest.find(&open)?;
-    let val_start = rest_start + s1 + open.len();
-    let s2 = xml[val_start..].find(&close)?;
-    let val_end = val_start + s2;
-    let mut out = String::with_capacity(xml.len() + new_val.len());
-    out.push_str(&xml[..val_start]);
-    out.push_str(new_val);
-    out.push_str(&xml[val_end..]);
-    Some(out)
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn xml_unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+const SECURE_BOOT_MODELS: &[&str] = &[
+    "Default", "Disabled", "j137", "j680", "j132", "j174", "j140k", "j780", "j213", "j140a", "j152f",
+    "j160", "j230k", "j214k", "j223", "j215", "j185", "j185f", "x86legacy",
+];
+
+fn check_boot_args(value: &str) -> Result<()> {
+    if !value.chars().all(|c| c == ' ' || c.is_ascii_graphic()) {
+        bail!("Boot arguments can only contain plain printable characters");
+    }
+    // The macOS kernel keeps boot arguments in a 1024-byte buffer
+    if value.len() > 1023 {
+        bail!("Boot arguments are limited to 1023 characters (this is {})", value.len());
+    }
+    Ok(())
+}
+
+fn check_smbios_model(value: &str) -> Result<()> {
+    let valid = value.split_once(',').is_some_and(|(name, minor)| {
+        let family = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        !family.is_empty()
+            && family.len() < name.len()
+            && family.chars().all(|c| c.is_ascii_alphabetic())
+            && !minor.is_empty()
+            && minor.chars().all(|c| c.is_ascii_digit())
+    });
+    if !valid {
+        bail!("'{}' isn't a Mac model identifier. Use the form iMac20,1.", value);
+    }
+    Ok(())
+}
+
+fn check_secure_boot_model(value: &str) -> Result<()> {
+    if !SECURE_BOOT_MODELS.contains(&value) {
+        bail!("'{}' isn't a SecureBootModel value OpenCore accepts. Try Disabled or Default.", value);
+    }
+    Ok(())
+}
+
+fn check_csr_base64(value: &str) -> Result<()> {
+    let valid = value.len() == 8
+        && value.ends_with("==")
+        && value[..6].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/');
+    if !valid {
+        bail!("'{}' isn't a valid csr-active-config. It must be 4 bytes in base64, such as AAAAAA==.", value);
+    }
+    Ok(())
+}
+
+/// Apply a set of edits to the text of a `config.plist`. Returns the new text and a description of
+/// each setting that changed. `None` fields are left alone; an empty `boot_args` clears it.
+/// Fails without a partial result if any value is invalid or any setting is missing from the file.
+pub fn apply_boot_config_patch(xml: &str, patch: &BootConfigPatch) -> Result<(String, Vec<String>)> {
+    type Check = fn(&str) -> Result<()>;
+    let edits: [(&str, &str, &Option<String>, Check); 4] = [
+        ("boot-args", "string", &patch.boot_args, check_boot_args),
+        ("SystemProductName", "string", &patch.smbios_model, check_smbios_model),
+        ("SecureBootModel", "string", &patch.secure_boot_model, check_secure_boot_model),
+        ("csr-active-config", "data", &patch.csr_active_config_b64, check_csr_base64),
+    ];
+    let mut out = xml.to_string();
+    let mut updated = Vec::new();
+    for (key, tag, value, check) in edits {
+        let Some(value) = value.as_deref().map(str::trim) else {
+            continue;
+        };
+        check(value)?;
+        let (range, current) = find_plist_value(&out, key, tag)
+            .with_context(|| format!("config.plist has no '{}' setting, so it can't be edited here", key))?;
+        if current == value {
+            continue;
+        }
+        out.replace_range(range, &format!("<{}>{}</{}>", tag, xml_escape(value), tag));
+        updated.push(if value.is_empty() {
+            format!("{} cleared", key)
+        } else {
+            format!("{} = {}", key, value)
+        });
+    }
+    Ok((out, updated))
 }
 
 pub fn parse_opencore_plist_summary(xml: &str) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
-    let smbios = extract_xml_tag_after_key(xml, "SystemProductName", "string");
-    let boot_args = extract_xml_tag_after_key(xml, "boot-args", "string");
-    let csr = extract_xml_tag_after_key(xml, "csr-active-config", "data");
-    let sbm = extract_xml_tag_after_key(xml, "SecureBootModel", "string");
+    let value = |key: &str, tag: &str| find_plist_value(xml, key, tag).map(|(_, text)| text);
+    let smbios = value("SystemProductName", "string");
+    let boot_args = value("boot-args", "string");
+    let csr = value("csr-active-config", "data");
+    let sbm = value("SecureBootModel", "string");
     (smbios, boot_args, csr, sbm)
 }
 
@@ -588,18 +678,11 @@ pub fn read_drive_file_preview(
 
     if is_apfs {
         let mut apfs = ApfsReader::open(aligned, part_off)?;
-        let listing = apfs.list_volumes()?;
-        let vol = listing
-            .volumes
-            .get(volume_index)
-            .or_else(|| listing.volumes.first())
-            .cloned()
-            .context("No APFS volumes found")?;
+        let vol = pick_volume(&mut apfs, volume_index)?;
         apfs.read_file_by_path(&vol, file_path, 131072)
     } else {
-        let buf = read_fat32_file_bytes(aligned, part_off, part_len, file_path, 131072)?;
-        let total = buf.len() as u64;
-        let truncated = buf.len() >= 131072;
+        let (total, buf) = read_fat32_file_bytes(aligned, part_off, part_len, file_path, 131072)?;
+        let truncated = total > buf.len() as u64;
         let non_text = buf
             .iter()
             .take(512)
@@ -620,7 +703,88 @@ pub fn read_drive_file_preview(
     }
 }
 
-/// Export a file (up to 64 MiB) from a macOS APFS volume or FAT32 EFI partition to a local path.
+/// What a file or folder export copied, and what it had to leave out.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExportReport {
+    pub files: usize,
+    pub bytes: u64,
+    /// The first items that couldn't be copied, with the reason for each.
+    pub skipped: Vec<String>,
+    /// How many items couldn't be copied in total.
+    pub skipped_count: usize,
+}
+
+impl ExportReport {
+    fn skip(&mut self, path: &str, reason: &str) {
+        self.skipped_count += 1;
+        if self.skipped.len() < 100 {
+            self.skipped.push(format!("{} ({})", path, reason));
+        }
+    }
+}
+
+/// A file being exported. Remembers whether a failure came from writing it, which is a problem with
+/// the destination, rather than from reading the source.
+struct ExportFile {
+    file: File,
+    write_failed: bool,
+}
+
+impl Write for ExportFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.file.write(buf).inspect_err(|e| {
+            self.write_failed = e.kind() != std::io::ErrorKind::Interrupted;
+        })
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// Copy one APFS file to `dest` at its exact length.
+///
+/// The inner result is `Err(reason)` when this file can't be read, so a folder copy can note it and
+/// carry on. Problems writing to the destination, such as a full disk, fail the whole call. Either
+/// way no partial file is left behind.
+pub(crate) fn export_apfs_file<R: Read + Seek>(
+    apfs: &mut ApfsReader<R>,
+    vol: &crate::apfs::ApfsVolumeSummary,
+    apfs_path: &str,
+    dest: &Path,
+) -> Result<std::result::Result<u64, String>> {
+    let file = File::create(dest).with_context(|| format!("Can't create {}", dest.display()))?;
+    let mut out = ExportFile { file, write_failed: false };
+    match apfs.copy_file_to(vol, apfs_path, &mut out) {
+        Ok(bytes) => Ok(Ok(bytes)),
+        Err(e) => {
+            let write_failed = out.write_failed;
+            drop(out);
+            let _ = std::fs::remove_file(dest);
+            if write_failed {
+                Err(e.context(format!("Can't write {}", dest.display())))
+            } else {
+                Ok(Err(format!("{:#}", e)))
+            }
+        }
+    }
+}
+
+fn pick_volume<R: Read + Seek>(
+    apfs: &mut ApfsReader<R>,
+    volume_index: usize,
+) -> Result<crate::apfs::ApfsVolumeSummary> {
+    let listing = apfs.list_volumes()?;
+    listing
+        .volumes
+        .get(volume_index)
+        .or_else(|| listing.volumes.first())
+        .cloned()
+        .context("No APFS volumes found")
+}
+
+/// Export one file from a macOS APFS volume or FAT32 EFI partition, whatever its size.
+/// Returns the number of bytes written, which is always the file's full length.
 pub fn export_drive_file(
     device_path: &str,
     partition_number: u32,
@@ -629,79 +793,87 @@ pub fn export_drive_file(
     dest_path: &Path,
 ) -> Result<u64> {
     let (aligned, part_off, part_len, is_apfs) = open_partition_reader(device_path, partition_number)?;
-    let max_export = 64 * 1024 * 1024;
-    let bytes = if is_apfs {
-        let mut apfs = ApfsReader::open(aligned, part_off)?;
-        let listing = apfs.list_volumes()?;
-        let vol = listing
-            .volumes
-            .get(volume_index)
-            .or_else(|| listing.volumes.first())
-            .cloned()
-            .context("No APFS volumes found")?;
-        let (_, _, raw) = apfs.read_file_bytes_by_path(&vol, file_path, max_export)?;
-        raw
-    } else {
-        read_fat32_file_bytes(aligned, part_off, part_len, file_path, max_export)?
-    };
     if let Some(parent) = dest_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(dest_path, &bytes)?;
-    Ok(bytes.len() as u64)
+    if is_apfs {
+        let mut apfs = ApfsReader::open(aligned, part_off)?;
+        let vol = pick_volume(&mut apfs, volume_index)?;
+        export_apfs_file(&mut apfs, &vol, file_path, dest_path)?.map_err(|reason| anyhow::anyhow!(reason))
+    } else {
+        // FAT32 files can't exceed 4 GiB, and EFI partitions are only a few hundred MB
+        let (_, bytes) = read_fat32_file_bytes(aligned, part_off, part_len, file_path, usize::MAX)?;
+        std::fs::write(dest_path, &bytes)?;
+        Ok(bytes.len() as u64)
+    }
 }
 
-fn sanitize_export_name(name: &str) -> String {
-    name.chars()
+/// Make a macOS file name safe to use on this computer.
+pub fn sanitize_export_name(name: &str) -> String {
+    let safe: String = name
+        .chars()
         .map(|c| match c {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\0'..='\x1f' => '_',
             _ => c,
         })
-        .collect()
+        .collect();
+    // Windows silently drops trailing dots and spaces, and reserves a few device names
+    let trimmed = safe.trim_end_matches(['.', ' ']);
+    let stem = trimmed.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        format!("_{}", trimmed)
+    } else {
+        trimmed.to_string()
+    }
 }
+
+/// Deepest folder nesting followed; only there to stop a corrupt volume looping forever.
+const MAX_EXPORT_DEPTH: u8 = 64;
 
 fn export_apfs_folder_rec<R: Read + Seek>(
     apfs: &mut ApfsReader<R>,
     vol: &crate::apfs::ApfsVolumeSummary,
     apfs_path: &str,
     dest_dir: &Path,
-    files: &mut usize,
-    bytes: &mut u64,
+    report: &mut ExportReport,
     depth: u8,
 ) -> Result<()> {
-    const MAX_FILE: usize = 64 * 1024 * 1024;
-    const MAX_TOTAL: u64 = 2 * 1024 * 1024 * 1024;
-    if depth > 12 || *bytes >= MAX_TOTAL {
+    if depth > MAX_EXPORT_DEPTH {
+        report.skip(apfs_path, "folders nested too deeply");
         return Ok(());
     }
-    std::fs::create_dir_all(dest_dir)?;
     let entries = match apfs.list_dir_by_path(vol, apfs_path) {
         Ok(e) => e,
-        Err(_) => return Ok(()),
-    };
-    for ent in entries {
-        if *bytes >= MAX_TOTAL {
-            break;
+        // If the folder the user picked can't be read, that's a failure rather than an empty export
+        Err(e) if depth == 0 => return Err(e),
+        Err(e) => {
+            report.skip(apfs_path, &format!("folder couldn't be read: {}", e));
+            return Ok(());
         }
+    };
+    std::fs::create_dir_all(dest_dir)?;
+    for ent in entries {
+        let child_apfs = format!("{}/{}", apfs_path.trim_end_matches('/'), ent.name);
         let safe = sanitize_export_name(&ent.name);
-        if safe.is_empty() || safe == "." || safe == ".." {
+        if safe.is_empty() {
+            report.skip(&child_apfs, "name can't be used on this computer");
             continue;
         }
-        let child_apfs = if apfs_path == "/" {
-            format!("/{}", ent.name)
-        } else {
-            format!("{}/{}", apfs_path.trim_end_matches('/'), ent.name)
-        };
-        let child_dest = dest_dir.join(&safe);
-        if ent.kind == "dir" {
-            export_apfs_folder_rec(apfs, vol, &child_apfs, &child_dest, files, bytes, depth + 1)?;
-        } else if ent.kind == "file" {
-            if let Ok((_, actual_sz, raw)) = apfs.read_file_bytes_by_path(vol, &child_apfs, MAX_FILE) {
-                if actual_sz <= MAX_FILE as u64 && std::fs::write(&child_dest, &raw).is_ok() {
-                    *files += 1;
-                    *bytes += raw.len() as u64;
+        let child_dest = crate::unique_path(&dest_dir.join(&safe));
+        match ent.kind.as_str() {
+            "dir" => export_apfs_folder_rec(apfs, vol, &child_apfs, &child_dest, report, depth + 1)?,
+            "file" => match export_apfs_file(apfs, vol, &child_apfs, &child_dest)? {
+                Ok(bytes) => {
+                    report.files += 1;
+                    report.bytes += bytes;
                 }
-            }
+                Err(reason) => report.skip(&child_apfs, &reason),
+            },
+            other => report.skip(&child_apfs, other),
         }
     }
     Ok(())
@@ -710,80 +882,63 @@ fn export_apfs_folder_rec<R: Read + Seek>(
 fn export_fat_folder_rec<T: fatfs::ReadWriteSeek>(
     dir: &fatfs::Dir<'_, T>,
     dest_dir: &Path,
-    files: &mut usize,
-    bytes: &mut u64,
+    report: &mut ExportReport,
     depth: u8,
 ) -> Result<()> {
-    if depth > 12 {
+    if depth > MAX_EXPORT_DEPTH {
+        report.skip(&dest_dir.display().to_string(), "folders nested too deeply");
         return Ok(());
     }
     std::fs::create_dir_all(dest_dir)?;
-    for entry in dir.iter().flatten() {
+    for entry in dir.iter() {
+        let entry = entry.context("The EFI partition's folder list is damaged")?;
         let name = entry.file_name();
         if name.is_empty() || name == "." || name == ".." {
             continue;
         }
         let target = dest_dir.join(sanitize_export_name(&name));
         if entry.is_dir() {
-            let sub = entry.to_dir();
-            export_fat_folder_rec(&sub, &target, files, bytes, depth + 1)?;
+            export_fat_folder_rec(&entry.to_dir(), &target, report, depth + 1)?;
         } else if entry.is_file() {
-            let mut f = entry.to_file();
             let mut out = File::create(&target)?;
-            let mut buf = [0u8; 32768];
-            loop {
-                let n = f.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                out.write_all(&buf[..n])?;
-                *bytes += n as u64;
-            }
-            *files += 1;
+            report.bytes += std::io::copy(&mut entry.to_file(), &mut out)?;
+            report.files += 1;
         }
     }
     Ok(())
 }
 
-/// Recursively exports a folder from an APFS macOS volume or FAT32 EFI partition into `dest_dir`.
-/// Returns `(files_copied, total_bytes)`.
+/// Export a folder and everything in it from an APFS macOS volume or FAT32 EFI partition into
+/// `dest_dir`. Anything that couldn't be copied is listed in the report.
 pub fn export_drive_folder(
     device_path: &str,
     partition_number: u32,
     volume_index: usize,
     folder_path: &str,
     dest_dir: &Path,
-) -> Result<(usize, u64)> {
+) -> Result<ExportReport> {
     let (aligned, part_off, part_len, is_apfs) = open_partition_reader(device_path, partition_number)?;
-    let mut files = 0usize;
-    let mut bytes = 0u64;
+    let mut report = ExportReport::default();
     if is_apfs {
         let mut apfs = ApfsReader::open(aligned, part_off)?;
-        let listing = apfs.list_volumes()?;
-        let vol = listing
-            .volumes
-            .get(volume_index)
-            .or_else(|| listing.volumes.first())
-            .cloned()
-            .context("No APFS volumes found")?;
-        export_apfs_folder_rec(&mut apfs, &vol, folder_path, dest_dir, &mut files, &mut bytes, 0)?;
+        let vol = pick_volume(&mut apfs, volume_index)?;
+        export_apfs_folder_rec(&mut apfs, &vol, folder_path, dest_dir, &mut report, 0)?;
     } else {
         let slice = StreamSlice::new(aligned, part_off, part_off + part_len)
             .context("Failed to slice FAT32 partition bounds")?;
         let fs = FileSystem::new(slice, FsOptions::new())
             .context("Failed to mount FAT32 partition")?;
         let norm = folder_path.trim().trim_matches('/');
-        if norm.is_empty() {
-            export_fat_folder_rec(&fs.root_dir(), dest_dir, &mut files, &mut bytes, 0)?;
+        let dir = if norm.is_empty() {
+            fs.root_dir()
         } else {
-            let dir = fs
-                .root_dir()
+            fs.root_dir()
                 .open_dir(norm)
-                .with_context(|| format!("Folder '{}' not found on FAT32 partition", folder_path))?;
-            export_fat_folder_rec(&dir, dest_dir, &mut files, &mut bytes, 0)?;
-        }
+                .with_context(|| format!("Folder '{}' not found on FAT32 partition", folder_path))?
+        };
+        export_fat_folder_rec(&dir, dest_dir, &mut report, 0)?;
     }
-    Ok((files, bytes))
+    Ok(report)
 }
 
 /// Comprehensive read-only diagnostic of all APFS volumes, `/`, `/Users`, and home directories
@@ -889,7 +1044,7 @@ fn read_fat32_file_bytes<R: Read + Seek + Write>(
     size: u64,
     file_path: &str,
     max_bytes: usize,
-) -> Result<Vec<u8>> {
+) -> Result<(u64, Vec<u8>)> {
     let slice = StreamSlice::new(reader, offset, offset + size)?;
     let fs = FileSystem::new(slice, FsOptions::new())?;
     let mut cur = fs.root_dir();
@@ -901,6 +1056,8 @@ fn read_fat32_file_bytes<R: Read + Seek + Write>(
         cur = cur.open_dir(seg)?;
     }
     let mut file = cur.open_file(segs[segs.len() - 1])?;
+    let total = file.seek(SeekFrom::End(0))?;
+    file.seek(SeekFrom::Start(0))?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     while buf.len() < max_bytes {
@@ -911,7 +1068,7 @@ fn read_fat32_file_bytes<R: Read + Seek + Write>(
         }
         buf.extend_from_slice(&chunk[..n]);
     }
-    Ok(buf)
+    Ok((total, buf))
 }
 
 fn browse_fat32_slice<R: Read + Seek + Write>(
@@ -981,209 +1138,163 @@ fn find_gpt_partition_in_file(path: &Path, part_num: u32) -> Result<(u64, u64, S
     Ok((first_lba * 512, (last_lba - first_lba + 1) * 512, kind))
 }
 
-/// Safely edit OpenCore `config.plist` fields (`boot-args`, `SystemProductName`, `SecureBootModel`,
-/// `csr-active-config`) on a non-system drive's EFI System Partition, backing up the prior plist first.
+/// Edit OpenCore `config.plist` settings (`boot-args`, `SystemProductName`, `SecureBootModel`,
+/// `csr-active-config`) on a non-system drive's EFI partition, keeping a copy of the old file.
+/// `expected` is the fingerprint of the drive the user confirmed.
 pub fn update_esp_boot_config(
     device_path: &str,
     patch: &BootConfigPatch,
+    expected: Option<&str>,
 ) -> Result<BootConfigEditResult> {
-    let drives = list_target_drives()?;
-    let target = drives
-        .into_iter()
-        .find(|d| d.device_path.eq_ignore_ascii_case(device_path))
-        .with_context(|| format!("Target drive '{}' not found", device_path))?;
+    let target = crate::safety::find_confirmed_drive(device_path, expected)?;
     #[cfg(target_os = "windows")]
     if target.is_system_disk {
         bail!("SAFETY REFUSAL: Cannot edit boot config on active host System/Boot disk.");
     }
-    let esp = target
-        .partitions
-        .iter()
-        .find(|p| p.is_efi)
-        .with_context(|| format!("No EFI System Partition found on '{}'", device_path))?;
+    let mounted = crate::esp::MountedEsp::mount(&target)?;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let edited = edit_config_file(&mounted.root().join("EFI/OC/config.plist"), patch, timestamp);
+    let unmount_note = mounted.close();
+    let (backup, updated_fields) = edited?;
 
-    #[cfg(target_os = "windows")]
-    {
-        let disk_num: u64 = target
-            .device_path
-            .trim_start_matches(r"\\.\PhysicalDrive")
-            .parse()
-            .context("Could not parse Windows disk number")?;
+    Ok(BootConfigEditResult {
+        device_path: target.device_path,
+        notes: vec![
+            format!("The previous settings are saved next to the file as {}.", backup),
+            "macOS partitions were not modified.".to_string(),
+            unmount_note,
+        ],
+        backup_path: backup,
+        updated_fields,
+    })
+}
 
-        let mut temp_letter: Option<String> = None;
-        let mount_letter = if let Some(ref existing) = esp.drive_letter {
-            existing.clone()
-        } else {
-            let mount_ps = format!(
-                r#"
-$ErrorActionPreference = 'Stop'
-$used = (Get-Volume | Where-Object DriveLetter).DriveLetter
-$cand = @('Z','Y','X','W','V','U','T','S','R','Q') | Where-Object {{ $used -notcontains $_ }} | Select-Object -First 1
-if (-not $cand) {{ throw "No free drive letters available" }}
-Add-PartitionAccessPath -DiskNumber {} -PartitionNumber {} -AccessPath ("$cand`:")
-Write-Output $cand
-"#,
-                disk_num, esp.partition_number
-            );
-            let out = run_hidden_powershell(&mount_ps)?;
-            if !out.status.success() {
-                bail!(
-                    "Failed to mount ESP (run OpenDarwinBoot as Administrator): {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                );
-            }
-            let letter = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            temp_letter = Some(letter.clone());
-            letter
-        };
-
-        let cfg_path = PathBuf::from(format!("{}:\\EFI\\OC\\config.plist", mount_letter));
-        let edit_res: Result<(String, Vec<String>)> = (|| {
-            if !cfg_path.exists() {
-                bail!("No OpenCore config.plist found at {} (use 'Repair / Install OpenCore EFI' first).", cfg_path.display());
-            }
-            let mut xml = std::fs::read_to_string(&cfg_path)?;
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let bkp_name = format!("config.plist.odb-backup-{}", ts);
-            let bkp_path = cfg_path.parent().unwrap().join(&bkp_name);
-            std::fs::copy(&cfg_path, &bkp_path)?;
-
-            let mut updated = Vec::new();
-            if let Some(ref v) = patch.boot_args {
-                if let Some(next) = replace_xml_tag_after_key(&xml, "boot-args", "string", v) {
-                    xml = next;
-                    updated.push(format!("boot-args = {}", v));
-                }
-            }
-            if let Some(ref v) = patch.smbios_model {
-                if let Some(next) = replace_xml_tag_after_key(&xml, "SystemProductName", "string", v) {
-                    xml = next;
-                    updated.push(format!("SystemProductName = {}", v));
-                }
-            }
-            if let Some(ref v) = patch.secure_boot_model {
-                if let Some(next) = replace_xml_tag_after_key(&xml, "SecureBootModel", "string", v) {
-                    xml = next;
-                    updated.push(format!("SecureBootModel = {}", v));
-                }
-            }
-            if let Some(ref v) = patch.csr_active_config_b64 {
-                if let Some(next) = replace_xml_tag_after_key(&xml, "csr-active-config", "data", v) {
-                    xml = next;
-                    updated.push(format!("csr-active-config = {}", v));
-                }
-            }
-            std::fs::write(&cfg_path, &xml)?;
-            Ok((bkp_name, updated))
-        })();
-
-        if let Some(ref letter) = temp_letter {
-            let unmount_ps = format!(
-                r#"Remove-PartitionAccessPath -DiskNumber {} -PartitionNumber {} -AccessPath "{}:\\" -ErrorAction SilentlyContinue"#,
-                disk_num, esp.partition_number, letter
-            );
-            let _ = run_hidden_powershell(&unmount_ps);
-        }
-
-        let (backup_path, updated_fields) = edit_res?;
-        Ok(BootConfigEditResult {
-            device_path: target.device_path,
-            backup_path,
-            updated_fields,
-            notes: vec![
-                "Backed up previous config.plist before applying changes.".to_string(),
-                "APFS / HFS+ macOS partitions were NOT modified.".to_string(),
-            ],
-        })
+/// Returns the name of the saved copy and a description of each change.
+fn edit_config_file(cfg: &Path, patch: &BootConfigPatch, timestamp: u64) -> Result<(String, Vec<String>)> {
+    if !cfg.exists() {
+        bail!("No OpenCore config.plist found at {} (use 'Repair / Install OpenCore EFI' first).", cfg.display());
+    }
+    let xml = std::fs::read_to_string(cfg).context("Couldn't read config.plist")?;
+    let (next, updated) = apply_boot_config_patch(&xml, patch)?;
+    if updated.is_empty() {
+        bail!("Nothing to change: the drive already has these settings.");
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        let esp_slice = format!("{}s{}", target.device_path, esp.partition_number);
-        let mount_out = std::process::Command::new("diskutil")
-            .args(["mount", &esp_slice])
-            .output()
-            .context("Failed to execute diskutil mount")?;
-        if !mount_out.status.success() {
-            bail!(
-                "Failed to mount macOS ESP {}: {}",
-                esp_slice,
-                String::from_utf8_lossy(&mount_out.stderr).trim()
-            );
-        }
-        let info_out = std::process::Command::new("diskutil").args(["info", &esp_slice]).output()?;
-        let info_txt = String::from_utf8_lossy(&info_out.stdout);
-        let mount_point = info_txt
-            .lines()
-            .find_map(|l| {
-                let (k, v) = l.split_once(':')?;
-                if k.trim() == "Mount Point" && !v.trim().is_empty() {
-                    Some(PathBuf::from(v.trim()))
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| PathBuf::from("/Volumes/EFI"));
+    let backup = format!("config.plist.odb-backup-{}", timestamp);
+    std::fs::copy(cfg, cfg.with_file_name(&backup)).context("Couldn't save a copy of config.plist")?;
 
-        let cfg_path = mount_point.join("EFI/OC/config.plist");
-        let edit_res: Result<(String, Vec<String>)> = (|| {
-            if !cfg_path.exists() {
-                bail!("No OpenCore config.plist found at {}", cfg_path.display());
-            }
-            let mut xml = std::fs::read_to_string(&cfg_path)?;
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let bkp_name = format!("config.plist.odb-backup-{}", ts);
-            std::fs::copy(&cfg_path, cfg_path.parent().unwrap().join(&bkp_name))?;
-            let mut updated = Vec::new();
-            if let Some(ref v) = patch.boot_args {
-                if let Some(next) = replace_xml_tag_after_key(&xml, "boot-args", "string", v) {
-                    xml = next;
-                    updated.push(format!("boot-args = {}", v));
-                }
-            }
-            if let Some(ref v) = patch.smbios_model {
-                if let Some(next) = replace_xml_tag_after_key(&xml, "SystemProductName", "string", v) {
-                    xml = next;
-                    updated.push(format!("SystemProductName = {}", v));
-                }
-            }
-            if let Some(ref v) = patch.secure_boot_model {
-                if let Some(next) = replace_xml_tag_after_key(&xml, "SecureBootModel", "string", v) {
-                    xml = next;
-                    updated.push(format!("SecureBootModel = {}", v));
-                }
-            }
-            if let Some(ref v) = patch.csr_active_config_b64 {
-                if let Some(next) = replace_xml_tag_after_key(&xml, "csr-active-config", "data", v) {
-                    xml = next;
-                    updated.push(format!("csr-active-config = {}", v));
-                }
-            }
-            std::fs::write(&cfg_path, &xml)?;
-            Ok((bkp_name, updated))
-        })();
-        let _ = std::process::Command::new("diskutil").args(["unmount", &esp_slice]).output();
-        let (backup_path, updated_fields) = edit_res?;
-        Ok(BootConfigEditResult {
-            device_path: target.device_path,
-            backup_path,
-            updated_fields,
-            notes: vec![
-                "Backed up previous config.plist and updated natively inside macOS via diskutil.".to_string(),
-                "APFS / HFS+ macOS partitions were NOT modified.".to_string(),
-            ],
-        })
+    // Write the new file in full before it takes the old one's place, so a crash or a full
+    // partition can't leave a cut-off config that won't boot
+    let temp = cfg.with_file_name("config.plist.odb-new");
+    let written = (|| -> Result<()> {
+        let mut f = File::create(&temp)?;
+        f.write_all(next.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        if std::fs::read_to_string(&temp)? != next {
+            bail!("The new file didn't save correctly");
+        }
+        std::fs::rename(&temp, cfg)?;
+        Ok(())
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e.context("Couldn't save config.plist. The existing settings were not changed."));
+    }
+    Ok((backup, updated))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONFIG: &str = "<plist><dict>\n\
+        <key>SecureBootModel</key><string>Disabled</string>\n\
+        <key>boot-args</key>\n\t<string/>\n\
+        <key>csr-active-config</key><data>\n\tAAAAAA==\n\t</data>\n\
+        <key>prev-lang:kbd</key><string>en-US:0</string>\n\
+        <key>SystemProductName</key><string>iMac19,1</string>\n\
+        </dict></plist>";
+
+    fn patch() -> BootConfigPatch {
+        BootConfigPatch {
+            boot_args: None,
+            smbios_model: None,
+            secure_boot_model: None,
+            csr_active_config_b64: None,
+        }
     }
 
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    {
-        let _ = (esp, patch);
-        bail!("update_esp_boot_config supports Windows and macOS automatically; mount ESP manually on Linux.");
+    #[test]
+    fn an_empty_setting_is_filled_in_without_touching_its_neighbour() {
+        let (_, boot_args, csr, _) = parse_opencore_plist_summary(CONFIG);
+        assert_eq!(boot_args.as_deref(), Some(""));
+        assert_eq!(csr.as_deref(), Some("AAAAAA=="));
+
+        let (out, updated) =
+            apply_boot_config_patch(CONFIG, &BootConfigPatch { boot_args: Some("-v keepsyms=1".into()), ..patch() })
+                .unwrap();
+        assert_eq!(updated, ["boot-args = -v keepsyms=1"]);
+        assert!(out.contains("<string>-v keepsyms=1</string>"));
+        assert!(out.contains("<key>prev-lang:kbd</key><string>en-US:0</string>"), "{out}");
+    }
+
+    #[test]
+    fn values_can_be_cleared_and_special_characters_survive() {
+        let set = BootConfigPatch { boot_args: Some("a=<1>&b".into()), ..patch() };
+        let (out, _) = apply_boot_config_patch(CONFIG, &set).unwrap();
+        assert!(out.contains("a=&lt;1&gt;&amp;b"));
+        assert_eq!(parse_opencore_plist_summary(&out).1.as_deref(), Some("a=<1>&b"));
+
+        let clear = BootConfigPatch { boot_args: Some(String::new()), ..patch() };
+        let (out, updated) = apply_boot_config_patch(&out, &clear).unwrap();
+        assert_eq!(updated, ["boot-args cleared"]);
+        assert_eq!(parse_opencore_plist_summary(&out).1.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn bad_values_and_missing_settings_are_errors() {
+        for bad in [
+            BootConfigPatch { smbios_model: Some("iMac".into()), ..patch() },
+            BootConfigPatch { smbios_model: Some(String::new()), ..patch() },
+            BootConfigPatch { secure_boot_model: Some("off".into()), ..patch() },
+            BootConfigPatch { csr_active_config_b64: Some("7w8A".into()), ..patch() },
+            BootConfigPatch { csr_active_config_b64: Some("\u{e9}\u{e9}\u{e9}==".into()), ..patch() },
+            BootConfigPatch { boot_args: Some("-v\n".repeat(3) + "x"), ..patch() },
+        ] {
+            assert!(apply_boot_config_patch(CONFIG, &bad).is_err(), "{bad:?}");
+        }
+        let v = BootConfigPatch { boot_args: Some("-v".into()), ..patch() };
+        assert!(apply_boot_config_patch("<plist><dict></dict></plist>", &v).is_err());
+    }
+
+    #[test]
+    fn saving_keeps_a_copy_and_leaves_no_temporary_file() {
+        let dir = std::env::temp_dir().join(format!("odb_cfg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("config.plist");
+        std::fs::write(&cfg, CONFIG).unwrap();
+
+        assert!(edit_config_file(&cfg, &patch(), 1).is_err(), "an empty edit isn't reported as a success");
+        let set = BootConfigPatch { smbios_model: Some("MacPro7,1".into()), ..patch() };
+        let (backup, _) = edit_config_file(&cfg, &set, 2).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(backup)).unwrap(), CONFIG);
+        assert!(std::fs::read_to_string(&cfg).unwrap().contains("MacPro7,1"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_names_are_safe_on_windows() {
+        assert_eq!(sanitize_export_name("a:b/c?.txt"), "a_b_c_.txt");
+        assert_eq!(sanitize_export_name("notes. "), "notes");
+        assert_eq!(sanitize_export_name("aux.log"), "_aux.log");
+        assert_eq!(sanitize_export_name("com1"), "_com1");
+        assert_eq!(sanitize_export_name("compass"), "compass");
+        assert_eq!(sanitize_export_name(".."), "");
     }
 }

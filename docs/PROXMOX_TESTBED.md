@@ -1,6 +1,6 @@
 # Proxmox VE Testbed & VFIO Kernel Debugging Runbook (`pve`)
 
-This runbook documents the exact steps to configure the Proxmox VE host (`pve` at `100.64.0.124`, AMD Ryzen 5 5500 + NVIDIA GeForce GTX 1660 Ti) for macOS kernel driver development and hardware MMIO tracing.
+This runbook documents the exact steps to configure the Proxmox VE host (`pve` at `<pve-ip>`, AMD Ryzen 5 5500 + NVIDIA GeForce GTX 1660 Ti) for macOS kernel driver development and hardware MMIO tracing.
 
 ---
 
@@ -25,7 +25,7 @@ On `pve`, IOMMU (`AMD-Vi`) is active and IOMMU Group 9 cleanly isolates all 4 PC
 ### Permanent VFIO Reference (Optional Dedicated Mode)
 
 ### 1.1 Enable AMD-Vi / IOMMU
-On `pve` (`root@100.64.0.124`), inspect `/etc/default/grub` (or `/etc/kernel/cmdline` if using ZFS systemd-boot):
+On `pve` (`root@<pve-ip>`), inspect `/etc/default/grub` (or `/etc/kernel/cmdline` if using ZFS systemd-boot):
 
 ```bash
 # In /etc/default/grub:

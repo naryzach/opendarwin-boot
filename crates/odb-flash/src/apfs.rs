@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 const OBJ_TYPE_MASK: u32 = 0x0000_FFFF;
 const OBJ_TYPE_NX_SUPERBLOCK: u32 = 0x01;
@@ -18,6 +18,14 @@ const APFS_ROOT_DIR_INO: u64 = 2;
 const J_TYPE_INODE: u8 = 3;
 const J_TYPE_FILE_EXTENT: u8 = 8;
 const J_TYPE_DIR_REC: u8 = 9;
+
+/// `j_inode_val_t.bsd_flags` bit for files stored with APFS transparent compression (decmpfs).
+const UF_COMPRESSED: u32 = 0x0000_0020;
+/// Extended-field type holding a `j_dstream_t`, whose first field is the file's true length.
+const INO_EXT_TYPE_DSTREAM: u8 = 8;
+/// Upper bound on records gathered for one object. High enough for very large folders and badly
+/// fragmented files; only there so a corrupt tree can't use up all memory.
+const MAX_SCAN_RECORDS: usize = 4_000_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApfsVolumeSummary {
@@ -65,6 +73,52 @@ pub struct ApfsFilePreview {
     pub hex_preview: String,
     pub is_binary: bool,
     pub truncated: bool,
+}
+
+/// Where a file's contents live on disk, and its true length.
+#[derive(Debug, Clone)]
+pub struct ApfsFileLayout {
+    pub inode: u64,
+    pub logical_size: u64,
+    /// Contents are held in a compressed attribute rather than in extents.
+    pub compressed: bool,
+    runs: Vec<(u64, u64, u64)>, // (logical offset, length, physical block)
+}
+
+/// Read a file's true length and compression flag out of a `j_inode_val_t` record.
+fn parse_inode_size(val: &[u8]) -> (Option<u64>, bool) {
+    const XFIELDS_OFF: usize = 92;
+    let compressed = val.len() >= 72 && (r_u32(val, 68) & UF_COMPRESSED) != 0;
+    if val.len() < XFIELDS_OFF + 4 {
+        return (None, compressed);
+    }
+    let count = r_u16(val, XFIELDS_OFF) as usize;
+    let table = XFIELDS_OFF + 4;
+    let mut data = table + count * 4;
+    for i in 0..count {
+        let e = table + i * 4;
+        if e + 4 > val.len() {
+            break;
+        }
+        let size = r_u16(val, e + 2) as usize;
+        if val[e] == INO_EXT_TYPE_DSTREAM && size >= 8 && data + 8 <= val.len() {
+            return (Some(r_u64(val, data)), compressed);
+        }
+        // Each value is padded to an 8-byte boundary
+        data += (size + 7) & !7;
+    }
+    (None, compressed)
+}
+
+fn write_zeros<W: Write>(out: &mut W, mut count: u64) -> std::io::Result<u64> {
+    let total = count;
+    let zeros = [0u8; 65536];
+    while count > 0 {
+        let n = count.min(zeros.len() as u64) as usize;
+        out.write_all(&zeros[..n])?;
+        count -= n as u64;
+    }
+    Ok(total)
 }
 
 pub fn format_hex_dump(bytes: &[u8], max_bytes: usize) -> String {
@@ -458,7 +512,7 @@ impl<R: Read + Seek> ApfsReader<R> {
         out: &mut Vec<(Vec<u8>, Vec<u8>)>,
         depth: u8,
     ) -> Result<()> {
-        if depth > 10 || out.len() > 4096 {
+        if depth > 10 || out.len() > MAX_SCAN_RECORDS {
             return Ok(());
         }
         let paddr = if is_virtual {
@@ -598,7 +652,7 @@ impl<R: Read + Seek> ApfsReader<R> {
         out: &mut Vec<(u64, u64, u64)>, // (logical, len, phys_blk)
         depth: u8,
     ) -> Result<()> {
-        if depth > 10 || out.len() > 2048 {
+        if depth > 10 || out.len() > MAX_SCAN_RECORDS {
             return Ok(());
         }
         let blk = self.read_block(node_paddr)?;
@@ -822,12 +876,11 @@ impl<R: Read + Seek> ApfsReader<R> {
         self.list_dir_by_inode(vol, ino)
     }
 
-    pub fn read_file_bytes_by_path(
-        &mut self,
-        vol: &ApfsVolumeSummary,
-        path: &str,
-        max_bytes: usize,
-    ) -> Result<(u64, u64, Vec<u8>)> {
+    /// Look up where a file's contents live and how long it really is.
+    ///
+    /// Extents cover whole disk blocks, so their total is usually larger than the file. The true
+    /// length comes from the inode's data-stream field.
+    pub fn file_layout(&mut self, vol: &ApfsVolumeSummary, path: &str) -> Result<ApfsFileLayout> {
         let (ino, kind) = self.resolve_path_inode(vol, path)?;
         if kind == "dir" {
             bail!("'{}' is a directory, not a file", path);
@@ -835,13 +888,12 @@ impl<R: Read + Seek> ApfsReader<R> {
         let vol_omap_tree = self.volume_omap_tree_paddr(vol)?;
         let is_virtual = (vol.root_tree_type & 0x4000_0000) == 0;
 
-        // Get private_id from INODE record (+8 in j_inode_val_t) for extent lookup
         let mut ino_recs = Vec::new();
         self.fs_tree_scan_obj(vol_omap_tree, vol.root_tree_oid, is_virtual, None, ino, J_TYPE_INODE, &mut ino_recs, 0)?;
-        let private_id = ino_recs
-            .first()
-            .and_then(|(_, v)| if v.len() >= 16 { Some(r_u64(v, 8)) } else { None })
-            .unwrap_or(ino);
+        let inode_val = ino_recs.first().map(|(_, v)| v.as_slice()).unwrap_or(&[]);
+        // private_id (+8 in j_inode_val_t) is the key for extent lookup
+        let private_id = if inode_val.len() >= 16 { r_u64(inode_val, 8) } else { ino };
+        let (dstream_size, compressed) = parse_inode_size(inode_val);
 
         let mut runs: Vec<(u64, u64, u64)> = Vec::new();
         if vol.fext_tree_oid != 0 {
@@ -866,26 +918,89 @@ impl<R: Read + Seek> ApfsReader<R> {
             }
         }
         runs.sort_by_key(|r| r.0);
+        let mapped_end = runs.iter().map(|r| r.0.saturating_add(r.1)).max().unwrap_or(0);
+        Ok(ApfsFileLayout {
+            inode: ino,
+            logical_size: dstream_size.unwrap_or(mapped_end),
+            compressed: compressed && runs.is_empty(),
+            runs,
+        })
+    }
 
-        let mut out = Vec::new();
-        let mut total_size = 0u64;
-        for (_, ext_len, phys_blk) in runs {
-            total_size = total_size.saturating_add(ext_len);
-            if out.len() >= max_bytes {
-                continue;
+    /// Stream up to `limit` bytes of a file into `out`, filling sparse holes with zeros.
+    /// Returns the number of bytes written.
+    fn copy_layout_to<W: Write>(
+        &mut self,
+        layout: &ApfsFileLayout,
+        path: &str,
+        limit: u64,
+        out: &mut W,
+    ) -> Result<u64> {
+        if layout.compressed {
+            bail!("'{}' is stored with APFS compression, which this reader can't unpack yet", path);
+        }
+        let end = layout.logical_size.min(limit);
+        let mut buf = vec![0u8; 1024 * 1024];
+        let mut pos = 0u64;
+        for &(logical, len, phys_blk) in &layout.runs {
+            if pos >= end {
+                break;
             }
-            let want = (ext_len as usize).min(max_bytes - out.len());
-            if phys_blk == 0 {
-                out.resize(out.len() + want, 0);
-            } else {
-                let mut tmp = vec![0u8; want];
-                let off = self.part_offset + phys_blk * (self.block_size as u64);
-                self.inner.seek(SeekFrom::Start(off))?;
-                self.inner.read_exact(&mut tmp)?;
-                out.extend_from_slice(&tmp);
+            if logical > pos {
+                let gap = (logical.min(end)) - pos;
+                pos += write_zeros(out, gap)?;
+            }
+            let run_end = logical.saturating_add(len).min(end);
+            while pos < run_end {
+                let want = (run_end - pos).min(buf.len() as u64) as usize;
+                if phys_blk == 0 {
+                    buf[..want].fill(0);
+                } else {
+                    let off = phys_blk
+                        .checked_mul(self.block_size as u64)
+                        .and_then(|o| o.checked_add(self.part_offset))
+                        .and_then(|o| o.checked_add(pos - logical))
+                        .context("APFS extent address overflow")?;
+                    self.inner.seek(SeekFrom::Start(off))?;
+                    self.inner.read_exact(&mut buf[..want])?;
+                }
+                out.write_all(&buf[..want])?;
+                pos += want as u64;
             }
         }
-        Ok((ino, total_size, out))
+        if pos < end {
+            bail!(
+                "'{}' is {} bytes but only {} bytes could be located on disk",
+                path,
+                layout.logical_size,
+                pos
+            );
+        }
+        Ok(pos)
+    }
+
+    /// Copy a whole file into `out` without holding it in memory. Returns the file's exact length.
+    pub fn copy_file_to<W: Write>(
+        &mut self,
+        vol: &ApfsVolumeSummary,
+        path: &str,
+        out: &mut W,
+    ) -> Result<u64> {
+        let layout = self.file_layout(vol, path)?;
+        self.copy_layout_to(&layout, path, u64::MAX, out)
+    }
+
+    /// Read at most `max_bytes` of a file. Returns `(inode, true file length, bytes)`.
+    pub fn read_file_bytes_by_path(
+        &mut self,
+        vol: &ApfsVolumeSummary,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<(u64, u64, Vec<u8>)> {
+        let layout = self.file_layout(vol, path)?;
+        let mut out = Vec::new();
+        self.copy_layout_to(&layout, path, max_bytes as u64, &mut out)?;
+        Ok((layout.inode, layout.logical_size, out))
     }
 
     pub fn read_file_by_path(
@@ -896,10 +1011,7 @@ impl<R: Read + Seek> ApfsReader<R> {
     ) -> Result<ApfsFilePreview> {
         let (ino, total_size, out) = self.read_file_bytes_by_path(vol, path, max_bytes)?;
         let truncated = total_size > max_bytes as u64;
-        let trimmed = match out.iter().rposition(|&b| b != 0) {
-            Some(last) => &out[..=last],
-            None => &[],
-        };
+        let trimmed = out.as_slice();
         let non_text = trimmed
             .iter()
             .take(512)
@@ -1269,6 +1381,76 @@ mod tests {
     fn seal_block(buf: &mut [u8]) {
         let cksum = compute_apfs_fletcher64(buf);
         w_u64(buf, 0, cksum);
+    }
+
+    #[test]
+    fn inode_size_comes_from_the_dstream_field() {
+        // Two extended fields: a 5-byte name (padded to 8), then the data stream
+        let mut v = vec![0u8; 92];
+        v.extend_from_slice(&2u16.to_le_bytes());
+        v.extend_from_slice(&0u16.to_le_bytes());
+        v.extend_from_slice(&[4, 0, 5, 0]);
+        v.extend_from_slice(&[INO_EXT_TYPE_DSTREAM, 0, 40, 0]);
+        v.extend_from_slice(b"note\0\0\0\0");
+        v.extend_from_slice(&1234u64.to_le_bytes());
+        v.extend_from_slice(&4096u64.to_le_bytes());
+        v.extend_from_slice(&[0u8; 24]);
+        assert_eq!(parse_inode_size(&v), (Some(1234), false));
+
+        v[68..72].copy_from_slice(&UF_COMPRESSED.to_le_bytes());
+        assert_eq!(parse_inode_size(&v), (Some(1234), true));
+        assert_eq!(parse_inode_size(&v[..80]), (None, true));
+        assert_eq!(parse_inode_size(&[]), (None, false));
+    }
+
+    fn reader_over(disk: Vec<u8>) -> ApfsReader<std::io::Cursor<Vec<u8>>> {
+        ApfsReader {
+            inner: std::io::Cursor::new(disk),
+            part_offset: 0,
+            block_size: 4096,
+            block_count: 16,
+            container_uuid: String::new(),
+            latest_xid: 0,
+            container_omap_tree_paddr: 0,
+            fs_oids: Vec::new(),
+            xp_desc_blocks: 0,
+            xp_desc_base: 0,
+            xp_data_blocks: 0,
+            xp_data_base: 0,
+            xp_desc_index: 0,
+            xp_desc_len: 0,
+            spaceman_oid: 0,
+        }
+    }
+
+    #[test]
+    fn files_are_copied_at_their_exact_length_with_holes_zeroed() {
+        let mut disk = vec![0xEEu8; 16 * 4096];
+        disk[2 * 4096..3 * 4096].fill(0x11);
+        disk[5 * 4096..6 * 4096].fill(0x22);
+        let mut r = reader_over(disk);
+        // Block 0 -> disk block 2, block 1 is a hole, block 2 -> disk block 5, ends 100 bytes in
+        let layout = ApfsFileLayout {
+            inode: 1,
+            logical_size: 2 * 4096 + 100,
+            compressed: false,
+            runs: vec![(0, 4096, 2), (2 * 4096, 4096, 5)],
+        };
+        let mut out = Vec::new();
+        assert_eq!(r.copy_layout_to(&layout, "/f", u64::MAX, &mut out).unwrap(), 2 * 4096 + 100);
+        assert_eq!(out.len(), 2 * 4096 + 100);
+        assert!(out[..4096].iter().all(|&b| b == 0x11));
+        assert!(out[4096..2 * 4096].iter().all(|&b| b == 0));
+        assert!(out[2 * 4096..].iter().all(|&b| b == 0x22));
+
+        let mut head = Vec::new();
+        assert_eq!(r.copy_layout_to(&layout, "/f", 10, &mut head).unwrap(), 10);
+
+        // Missing extents and compressed files are errors, never short or empty output
+        let short = ApfsFileLayout { runs: vec![(0, 4096, 2)], ..layout.clone() };
+        assert!(r.copy_layout_to(&short, "/f", u64::MAX, &mut Vec::new()).is_err());
+        let packed = ApfsFileLayout { compressed: true, runs: Vec::new(), ..layout };
+        assert!(r.copy_layout_to(&packed, "/f", u64::MAX, &mut Vec::new()).is_err());
     }
 
     #[test]

@@ -1,0 +1,8 @@
+[package]
+name = "odb-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Standard library only, so every other crate can use it.
+[dependencies]

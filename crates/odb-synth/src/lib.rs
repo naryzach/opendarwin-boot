@@ -1,31 +1,41 @@
 use anyhow::{bail, Context, Result};
+use odb_fetch::download::{download_checked, Source};
 use odb_solver::BuildPlan;
 use serde::{Deserialize, Serialize};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 use zip::ZipArchive;
+
+pub mod identity;
+pub use identity::Identity;
+
+/// Longest wait for one of the small tools that come with OpenCore.
+pub(crate) const TOOL_LIMIT: Duration = Duration::from_secs(60);
 
 const OPENCORE_1_0_8_URL: &str =
     "https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip";
+// Files without a release are pinned to a commit, so a change upstream can't alter what gets booted.
 const HFSPLUS_EFI_URL: &str =
-    "https://github.com/acidanthera/OcBinaryData/raw/master/Drivers/HfsPlus.efi";
+    "https://github.com/acidanthera/OcBinaryData/raw/c97da35bc2e0f3905c70a99c9e0ff22435cbf0a7/Drivers/HfsPlus.efi";
 
 fn dortania_ssdt_url(name: &str) -> Option<&'static str> {
     match name {
         "SSDT-EC-USBX-DESKTOP.aml" | "SSDT-EC.aml" | "SSDT-USBX.aml" => Some(
-            "https://github.com/dortania/Getting-Started-With-ACPI/raw/master/extra-files/compiled/SSDT-EC-USBX-DESKTOP.aml",
+            "https://github.com/dortania/Getting-Started-With-ACPI/raw/60029d4fff6d56e210e5f682f6dd6508c4bb3343/extra-files/compiled/SSDT-EC-USBX-DESKTOP.aml",
         ),
         "SSDT-PLUG-DRTNIA.aml" | "SSDT-PLUG.aml" => Some(
-            "https://github.com/dortania/Getting-Started-With-ACPI/raw/master/extra-files/compiled/SSDT-PLUG-DRTNIA.aml",
+            "https://github.com/dortania/Getting-Started-With-ACPI/raw/60029d4fff6d56e210e5f682f6dd6508c4bb3343/extra-files/compiled/SSDT-PLUG-DRTNIA.aml",
         ),
         "SSDT-AWAC.aml" => Some(
-            "https://github.com/dortania/Getting-Started-With-ACPI/raw/master/extra-files/compiled/SSDT-AWAC.aml",
+            "https://github.com/dortania/Getting-Started-With-ACPI/raw/60029d4fff6d56e210e5f682f6dd6508c4bb3343/extra-files/compiled/SSDT-AWAC.aml",
         ),
         "SSDT-PMC.aml" => Some(
-            "https://github.com/dortania/Getting-Started-With-ACPI/raw/master/extra-files/compiled/SSDT-PMC.aml",
+            "https://github.com/dortania/Getting-Started-With-ACPI/raw/60029d4fff6d56e210e5f682f6dd6508c4bb3343/extra-files/compiled/SSDT-PMC.aml",
         ),
         _ => None,
     }
@@ -195,42 +205,104 @@ pub fn build_acpi_ssdt(oem_table_id: &[u8; 8], aml_body: &[u8]) -> Vec<u8> {
     table
 }
 
-/// Minimal fallback SSDT builders (used only when offline and Dortania precompiled AML isn't cached).
-pub fn synthesize_ssdt_ec(_lpc_scope: &str) -> Vec<u8> {
-    build_acpi_ssdt(b"SSDT-EC ", b"")
-}
-pub fn synthesize_ssdt_usbx() -> Vec<u8> {
-    build_acpi_ssdt(b"SSDTUSBX", b"")
-}
-pub fn synthesize_ssdt_plug() -> Vec<u8> {
-    build_acpi_ssdt(b"SSDTPLUG", b"")
-}
-pub fn synthesize_ssdt_awac() -> Vec<u8> {
-    build_acpi_ssdt(b"SSDTAWAC", b"")
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenCoreCacheSummary {
     pub cache_root: String,
     pub oc_version: String,
     pub ocvalidate_path: Option<String>,
+    #[serde(default)]
+    pub macserial_path: Option<String>,
     pub files_extracted: usize,
 }
 
-fn download_bytes(url: &str) -> Result<Vec<u8>> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(15))
-        .timeout_read(std::time::Duration::from_secs(120))
-        .build();
-    let resp = agent
-        .get(url)
-        .set("User-Agent", "OpenDarwinBoot/0.4")
-        .call()
-        .with_context(|| format!("Failed to GET {}", url))?;
-    let mut reader = resp.into_reader();
-    let mut out = Vec::new();
-    reader.read_to_end(&mut out)?;
-    Ok(out)
+/// How a download is checked. The strongest check its publisher makes possible is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Checksum {
+    Sha256(&'static str),
+    /// Git's own ID for the contents of a file in a repository.
+    Git(&'static str),
+    /// The publisher gives no checksum. The exact size, together with the checksums inside every ZIP
+    /// file, still catches a damaged or incomplete download, but not a deliberately changed one.
+    Size(u64),
+}
+
+/// What GitHub published for each file this program downloads, by file name.
+const CHECKSUMS: &[(&str, Checksum)] = &[
+    ("OpenCore-1.0.8-RELEASE.zip", Checksum::Sha256("2011e8b7216ecb2645d97ea710df965947edd406846e92050b9bc4190be6d27b")),
+    ("AppleIGC.kext.zip", Checksum::Sha256("3398c5cf609b26be9485445c4f10fe2ef2c43554db1c25f406d8bc955c399466")),
+    ("HfsPlus.efi", Checksum::Git("af9c51b69f53b108a3739ebc5db54e4376f39d5b")),
+    ("SSDT-AWAC.aml", Checksum::Git("5189bf4d2c072f8fd62d0fd33953e073c0d4598b")),
+    ("SSDT-EC-USBX-DESKTOP.aml", Checksum::Git("fc27e3a3b380d75eea917fde35a364422ff4f096")),
+    ("SSDT-PLUG-DRTNIA.aml", Checksum::Git("baafa9c0c4c8fbe03a9821fb97c17366dd40a9b8")),
+    ("SSDT-PMC.aml", Checksum::Git("c0eb2a92bf436eea0c89d6b4f8a387d9be4e2f2a")),
+    ("AirportItlwm_v2.3.0_stable_BigSur.kext.zip", Checksum::Size(15_112_575)),
+    ("AirportItlwm_v2.3.0_stable_Catalina.kext.zip", Checksum::Size(15_112_618)),
+    ("AirportItlwm_v2.3.0_stable_Monterey.kext.zip", Checksum::Size(15_112_645)),
+    ("AirportItlwm_v2.3.0_stable_Sonoma14.4.kext.zip", Checksum::Size(15_120_597)),
+    ("AirportItlwm_v2.3.0_stable_Ventura.kext.zip", Checksum::Size(15_110_181)),
+    ("AppleALC-1.9.3-RELEASE.zip", Checksum::Size(3_711_684)),
+    ("BrcmPatchRAM-2.6.9-RELEASE.zip", Checksum::Size(5_422_353)),
+    ("IntelBluetooth-v2.4.0.zip", Checksum::Size(11_440_164)),
+    ("IntelMausi-1.0.8-RELEASE.zip", Checksum::Size(869_695)),
+    ("Lilu-1.7.0-RELEASE.zip", Checksum::Size(781_849)),
+    ("LucyRTL8125Ethernet-V1.1.0.zip", Checksum::Size(141_676)),
+    ("NVMeFix-1.1.2-RELEASE.zip", Checksum::Size(108_132)),
+    ("RealtekRTL8111-V2.4.2.zip", Checksum::Size(301_740)),
+    ("RestrictEvents-1.1.5-RELEASE.zip", Checksum::Size(106_640)),
+    ("USBInjectAll-0.7.6-RELEASE.zip", Checksum::Size(72_062)),
+    ("USBToolBox-1.1.1-RELEASE.zip", Checksum::Size(58_429)),
+    ("VirtualSMC-1.3.4-RELEASE.zip", Checksum::Size(1_310_887)),
+    ("WhateverGreen-1.6.9-RELEASE.zip", Checksum::Size(571_699)),
+    ("itlwm_v2.3.0_stable.kext.zip", Checksum::Size(15_094_333)),
+];
+
+fn checksum_for(url: &str) -> Option<Checksum> {
+    let name = url.rsplit('/').next()?;
+    CHECKSUMS.iter().find(|(file, _)| *file == name).map(|(_, sum)| *sum)
+}
+
+fn check_download(path: &Path, expected: Checksum) -> Result<()> {
+    let bytes = std::fs::read(path)?;
+    let hex = |digest: &[u8]| digest.iter().map(|b| format!("{:02x}", b)).collect::<String>();
+    let matches = match expected {
+        Checksum::Sha256(sum) => hex(&Sha256::digest(&bytes)) == sum,
+        Checksum::Git(id) => {
+            let mut hasher = Sha1::new();
+            hasher.update(format!("blob {}\0", bytes.len()));
+            hasher.update(&bytes);
+            hex(&hasher.finalize()) == id
+        }
+        Checksum::Size(size) => bytes.len() as u64 == size,
+    };
+    if !matches {
+        bail!("The downloaded file isn't the one that was published. It may be damaged or have been changed");
+    }
+    Ok(())
+}
+
+/// Make sure `dest` holds the file from `url`, downloading it if it's missing or damaged.
+fn ensure_download(url: &str, dest: &Path) -> Result<()> {
+    let expected = checksum_for(url).with_context(|| format!("There is no checksum on record for {}", url))?;
+    if check_download(dest, expected).is_ok() {
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut partial = dest.as_os_str().to_os_string();
+    partial.push(".partial");
+    let source = Source { url, headers: &[("User-Agent", "OpenDarwinBoot")] };
+    download_checked(source, Path::new(&partial), dest, |path| check_download(path, expected), &mut |_, _| {})
+}
+
+/// Run `use_zip` on a downloaded archive. If the saved copy is damaged, download it once more.
+fn with_zip<T>(url: &str, zip_path: &Path, use_zip: impl Fn(&Path) -> Result<T>) -> Result<T> {
+    ensure_download(url, zip_path)?;
+    use_zip(zip_path).or_else(|_| {
+        std::fs::remove_file(zip_path)?;
+        ensure_download(url, zip_path)?;
+        use_zip(zip_path)
+    })
 }
 
 /// Ensure OpenCore 1.0.8 binaries (`OpenCore.efi`, `BOOTx64.efi`, `Drivers/`, `ocvalidate`) are cached locally.
@@ -245,16 +317,40 @@ pub fn ensure_opencore_assets(cache_dir: &Path) -> Result<OpenCoreCacheSummary> 
         "Utilities/ocvalidate/ocvalidate.linux"
     };
     let ocval_path = oc_dir.join(ocvalidate_rel);
+    let macserial_path = oc_dir.join(ocvalidate_rel.replace("ocvalidate", "macserial"));
 
     let mut extracted = 0usize;
-    if !oc_efi.exists() || !ocval_path.exists() {
+    if !oc_efi.exists() || !ocval_path.exists() || !macserial_path.exists() {
         std::fs::create_dir_all(&oc_dir)?;
         let zip_path = cache_dir.join("OpenCore-1.0.8-RELEASE.zip");
-        if !zip_path.exists() {
-            let bytes = download_bytes(OPENCORE_1_0_8_URL)?;
-            std::fs::write(&zip_path, &bytes)?;
+        extracted = with_zip(OPENCORE_1_0_8_URL, &zip_path, |zip| extract_opencore(zip, &oc_dir))
+            .context("Couldn't get OpenCore. Check your internet connection and try again")?;
+    }
+
+    #[cfg(unix)]
+    for tool in [&ocval_path, &macserial_path] {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(tool) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o755);
+            let _ = std::fs::set_permissions(tool, perms);
         }
-        let file = File::open(&zip_path)?;
+    }
+
+    let existing = |p: &Path| p.exists().then(|| p.display().to_string());
+    Ok(OpenCoreCacheSummary {
+        cache_root: oc_dir.display().to_string(),
+        oc_version: "1.0.8".to_string(),
+        ocvalidate_path: existing(&ocval_path),
+        macserial_path: existing(&macserial_path),
+        files_extracted: extracted,
+    })
+}
+
+fn extract_opencore(zip_path: &Path, oc_dir: &Path) -> Result<usize> {
+    let mut extracted = 0usize;
+    {
+        let file = File::open(zip_path)?;
         let mut archive = ZipArchive::new(file)?;
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
@@ -262,7 +358,9 @@ pub fn ensure_opencore_assets(cache_dir: &Path) -> Result<OpenCoreCacheSummary> 
                 continue;
             };
             let rel_str = enclosed.to_string_lossy().replace('\\', "/");
-            if !(rel_str.starts_with("X64/EFI/") || rel_str.starts_with("Utilities/ocvalidate/")) {
+            if !(rel_str.starts_with("X64/EFI/") || rel_str.starts_with("Utilities/ocvalidate/")
+                || rel_str.starts_with("Utilities/macserial/"))
+            {
                 continue;
             }
             let out_path = oc_dir.join(enclosed);
@@ -279,26 +377,7 @@ pub fn ensure_opencore_assets(cache_dir: &Path) -> Result<OpenCoreCacheSummary> 
         }
     }
 
-    #[cfg(unix)]
-    if ocval_path.exists() {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(&ocval_path) {
-            let mut perms = meta.permissions();
-            perms.set_mode(0o755);
-            let _ = std::fs::set_permissions(&ocval_path, perms);
-        }
-    }
-
-    Ok(OpenCoreCacheSummary {
-        cache_root: oc_dir.display().to_string(),
-        oc_version: "1.0.8".to_string(),
-        ocvalidate_path: if ocval_path.exists() {
-            Some(ocval_path.display().to_string())
-        } else {
-            None
-        },
-        files_extracted: extracted,
-    })
+    Ok(extracted)
 }
 
 /// Extract a named `.kext` bundle (`inner_kext_name`) from a cached release zip into `kexts_dir/<dest_kext_name>`.
@@ -496,36 +575,34 @@ fn generate_utbmap_kext(plan: &BuildPlan, kexts_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Download (if not cached) and stage all required kexts into `kexts_dir`.
+/// Download (if not cached) and unpack all required kexts into `kexts_dir`.
+/// Returns the ones that couldn't be added, with the reason for each.
 fn ensure_and_stage_kexts(
     required_kexts: &[String],
     target_macos: &str,
     cache_dir: &Path,
     kexts_dir: &Path,
-) -> Vec<String> {
+) -> Vec<MissingPart> {
     let kext_cache = cache_dir.join("kexts");
-    let _ = std::fs::create_dir_all(&kext_cache);
-    let mut staged = Vec::new();
+    let mut missing = Vec::new();
     for kext in required_kexts {
         if kext == "UTBMap.kext" {
             continue; // Generated locally from live host USB port map
         }
+        let mut skip = |reason: String| missing.push(MissingPart { name: kext.clone(), reason });
         let Some((zip_name, url, inner_name)) = kext_download_spec(kext, target_macos) else {
+            skip("there is no public download for it, so it has to be added by hand".to_string());
             continue;
         };
-        let zip_path = kext_cache.join(zip_name);
-        if !zip_path.exists() {
-            if let Ok(bytes) = download_bytes(url) {
-                let _ = std::fs::write(&zip_path, &bytes);
-            }
-        }
-        if zip_path.exists() {
-            if let Ok(true) = extract_kext_from_zip(&zip_path, inner_name, kext, kexts_dir) {
-                staged.push(kext.clone());
-            }
+        match with_zip(url, &kext_cache.join(zip_name), |zip| {
+            extract_kext_from_zip(zip, inner_name, kext, kexts_dir)
+        }) {
+            Ok(true) => {}
+            Ok(false) => skip(format!("{} doesn't contain it", zip_name)),
+            Err(e) => skip(format!("{:#}", e)),
         }
     }
-    staged
+    missing
 }
 
 /// Inspect a staged `.kext` directory to find its actual `ExecutablePath` (or empty string for plist-only injectors).
@@ -548,34 +625,30 @@ fn detect_kext_executable_path(kext_dir: &Path, kext_name: &str) -> String {
     String::new()
 }
 
-fn generate_smbios_fields(product: &str) -> (&'static str, &'static str, &'static str) {
-    match product {
-        "MacPro7,1" => (
-            "F5KZK0ZWP7QM",
-            "F5K012304J9K3F71M",
-            "A47B9C10-5E21-4D88-9012-7F3E218210DE",
-        ),
-        "Macmini8,1" => (
-            "C07YW0ZDJYVX",
-            "C07924101J9KXPG1M",
-            "8A1F4D20-7C11-4E9B-8120-5F3B2E9A8101",
-        ),
-        "iMac19,1" => (
-            "C02YW0ZDJV3Q",
-            "C02924101CDLNV91M",
-            "6B8E3A91-4C22-4B7A-9F11-3D28C1A41901",
-        ),
-        "iMac20,1" => (
-            "C02D40ZBPN5T",
-            "C02031201J9PHC11M",
-            "9D41C2B0-8E11-4F32-A192-5E10B9D72001",
-        ),
-        _ => (
-            "C02TM2ZBHX87",
-            "C02717306J9JG361M",
-            "007076A6-F2A2-4461-BBE5-BAD019F8025A",
-        ),
+/// The identity every build used to share. Only used when a unique one can't be made.
+fn shared_identity(product: &str) -> Identity {
+    let (serial, mlb, uuid) = match product {
+        "MacPro7,1" => ("F5KZK0ZWP7QM", "F5K012304J9K3F71M", "A47B9C10-5E21-4D88-9012-7F3E218210DE"),
+        "Macmini8,1" => ("C07YW0ZDJYVX", "C07924101J9KXPG1M", "8A1F4D20-7C11-4E9B-8120-5F3B2E9A8101"),
+        "iMac19,1" => ("C02YW0ZDJV3Q", "C02924101CDLNV91M", "6B8E3A91-4C22-4B7A-9F11-3D28C1A41901"),
+        "iMac20,1" => ("C02D40ZBPN5T", "C02031201J9PHC11M", "9D41C2B0-8E11-4F32-A192-5E10B9D72001"),
+        _ => ("C02TM2ZBHX87", "C02717306J9JG361M", "007076A6-F2A2-4461-BBE5-BAD019F8025A"),
+    };
+    Identity {
+        serial: serial.to_string(),
+        mlb: mlb.to_string(),
+        uuid: uuid.to_string(),
+        rom: "ESIzRFVm".to_string(),
     }
+}
+
+/// Turn eight hex digits, as written in `BuildPlan::csr_active_config_hex`, into plist base64.
+fn csr_base64(hex: &str) -> Result<String> {
+    let bytes = (hex.len() == 8)
+        .then(|| u32::from_str_radix(hex, 16).ok())
+        .flatten()
+        .with_context(|| format!("'{}' isn't a valid csr-active-config value", hex))?;
+    Ok(b64_encode_u32_le(bytes.swap_bytes()))
 }
 
 fn plist_bool(v: bool) -> &'static str {
@@ -602,9 +675,11 @@ pub fn generate_config_plist_xml(
     available_kexts: &HashSet<String>,
     kext_exec_paths: &HashMap<String, String>,
     available_drivers: &HashSet<String>,
-) -> String {
+    available_ssdts: &HashSet<String>,
+    identity: &Identity,
+) -> Result<String> {
     let mut acpi_add = String::new();
-    for ssdt in &plan.required_ssdt_patches {
+    for ssdt in plan.required_ssdt_patches.iter().filter(|s| available_ssdts.contains(*s)) {
         acpi_add.push_str(&format!(
             "      <dict>\n        <key>Comment</key>\n        <string>{0}</string>\n        <key>Enabled</key>\n        <true/>\n        <key>Path</key>\n        <string>{0}</string>\n      </dict>\n",
             ssdt
@@ -726,11 +801,17 @@ pub fn generate_config_plist_xml(
         "    <key>Force</key><array/>"
     };
 
-    let (serial, mlb, uuid) = generate_smbios_fields(&plan.recommended_smbios);
+    // Presents an 11th-generation or newer processor as Comet Lake (CPUID leaf 1, EAX = 0x000A0655)
+    let (cpuid_data, cpuid_mask) = if plan.spoof_comet_lake_cpuid {
+        ("VQYKAAAAAAAAAAAAAAAAAA==", "/////wAAAAAAAAAAAAAAAA==")
+    } else {
+        ("", "")
+    };
+    let csr = csr_base64(&plan.csr_active_config_hex)?;
     let bq = &plan.booter_quirks;
     let kq = &plan.kernel_quirks;
 
-    format!(
+    Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -796,8 +877,8 @@ pub fn generate_config_plist_xml(
     <key>Block</key><array/>
     <key>Emulate</key>
     <dict>
-      <key>Cpuid1Data</key><data></data>
-      <key>Cpuid1Mask</key><data></data>
+      <key>Cpuid1Data</key><data>{cpuid_data}</data>
+      <key>Cpuid1Mask</key><data>{cpuid_mask}</data>
       <key>DummyPowerManagement</key><false/>
       <key>MaxKernel</key><string></string>
       <key>MinKernel</key><string></string>
@@ -920,7 +1001,7 @@ pub fn generate_config_plist_xml(
       <key>7C436110-AB2A-4BBB-A880-FE41995C9F82</key>
       <dict>
         <key>boot-args</key><string>{boot_args}</string>
-        <key>csr-active-config</key><data>7w8AAA==</data>
+        <key>csr-active-config</key><data>{csr}</data>
         <key>prev-lang:kbd</key><string>en-US:0</string>
         <key>run-efi-updater</key><string>No</string>
       </dict>
@@ -952,7 +1033,7 @@ pub fn generate_config_plist_xml(
       <key>MaxBIOSVersion</key><false/>
       <key>MLB</key><string>{mlb}</string>
       <key>ProcessorType</key><integer>0</integer>
-      <key>ROM</key><data>ESIzRFVm</data>
+      <key>ROM</key><data>{rom}</data>
       <key>SpoofVendor</key><true/>
       <key>SystemMemoryStatus</key><string>Auto</string>
       <key>SystemProductName</key><string>{smbios}</string>
@@ -1110,10 +1191,21 @@ pub fn generate_config_plist_xml(
         drivers_xml = drivers_xml,
         boot_args = plan.boot_args,
         smbios = plan.recommended_smbios,
-        serial = serial,
-        mlb = mlb,
-        uuid = uuid,
-    )
+        cpuid_data = cpuid_data,
+        cpuid_mask = cpuid_mask,
+        csr = csr,
+        serial = identity.serial,
+        mlb = identity.mlb,
+        uuid = identity.uuid,
+        rom = identity.rom,
+    ))
+}
+
+/// Something the plan asked for that isn't in the finished EFI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingPart {
+    pub name: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1128,13 +1220,27 @@ pub struct SynthSummary {
     pub bundled_kexts: Vec<String>,
     #[serde(default)]
     pub bundled_drivers: Vec<String>,
+    /// Parts of the plan that aren't in this EFI.
+    #[serde(default)]
+    pub missing: Vec<MissingPart>,
+    /// Things worth telling the user, besides missing parts.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
+/// Build a complete `EFI` folder in `out_dir`.
+///
+/// Without `opencore_cache_dir` nothing is downloaded and only the configuration is written. With
+/// it, the build fails if a part macOS can't start without is unavailable, and anything less
+/// important that's left out is listed in the summary.
+///
+/// `installed_config` is the text of the `config.plist` this build will replace, if any. Its Mac
+/// identity is kept so the computer doesn't look like a new Mac to Apple's services.
 pub fn synthesize_efi_bundle(
     plan: &BuildPlan,
-    lpc_scope: Option<&str>,
     out_dir: &Path,
     opencore_cache_dir: Option<&Path>,
+    installed_config: Option<&str>,
 ) -> Result<SynthSummary> {
     let efi_root = out_dir.join("EFI");
     let oc_dir = efi_root.join("OC");
@@ -1143,50 +1249,31 @@ pub fn synthesize_efi_bundle(
     let drivers_dir = oc_dir.join("Drivers");
     let boot_dir = efi_root.join("BOOT");
 
-    // Clean stale ACPI SSDTs and Kexts from prior target OS builds before staging fresh bundles
-    for d in [&acpi_dir, &kexts_dir] {
+    // Clear out files from earlier builds, which may have been for another macOS version
+    for d in [&acpi_dir, &kexts_dir, &drivers_dir] {
         if d.exists() {
-            let _ = std::fs::remove_dir_all(d);
+            std::fs::remove_dir_all(d)
+                .with_context(|| format!("Can't clear {} from the last build", d.display()))?;
         }
     }
     for d in [&acpi_dir, &kexts_dir, &drivers_dir, &boot_dir] {
         std::fs::create_dir_all(d)?;
     }
 
-    // 1. Stage real Dortania precompiled ACPI SSDTs (with cached download + fallback)
-    let scope = lpc_scope.unwrap_or("PCI0.LPCB");
+    // 1. Stage real Dortania precompiled ACPI SSDTs
+    let mut missing: Vec<MissingPart> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
     let mut generated_acpi = Vec::new();
-    let ssdt_cache = opencore_cache_dir.map(|c| c.join("ssdts"));
-    if let Some(ref sc) = ssdt_cache {
-        let _ = std::fs::create_dir_all(sc);
-    }
-
     for ssdt in &plan.required_ssdt_patches {
-        let mut bytes_opt: Option<Vec<u8>> = None;
-        if let (Some(ref sc), Some(url)) = (&ssdt_cache, dortania_ssdt_url(ssdt)) {
-            let cached = sc.join(ssdt);
-            if !cached.exists() {
-                if let Ok(b) = download_bytes(url) {
-                    if b.len() >= 36 && &b[0..4] == b"SSDT" {
-                        let _ = std::fs::write(&cached, &b);
-                    }
-                }
-            }
-            if cached.exists() {
-                if let Ok(b) = std::fs::read(&cached) {
-                    if b.len() >= 36 && &b[0..4] == b"SSDT" {
-                        bytes_opt = Some(b);
-                    }
-                }
-            }
-        }
-        let bytes = bytes_opt.unwrap_or_else(|| match ssdt.as_str() {
-            "SSDT-EC.aml" | "SSDT-EC-USBX-DESKTOP.aml" => synthesize_ssdt_ec(scope),
-            "SSDT-USBX.aml" => synthesize_ssdt_usbx(),
-            "SSDT-PLUG.aml" | "SSDT-PLUG-DRTNIA.aml" => synthesize_ssdt_plug(),
-            "SSDT-AWAC.aml" => synthesize_ssdt_awac(),
-            _ => build_acpi_ssdt(b"SSDTCUST", b""),
-        });
+        let Some(cache) = opencore_cache_dir else {
+            missing.push(MissingPart {
+                name: ssdt.clone(),
+                reason: "downloads are turned off for this build".to_string(),
+            });
+            continue;
+        };
+        let bytes = fetch_ssdt(ssdt, &cache.join("ssdts"))
+            .with_context(|| format!("Couldn't get {}, which macOS needs to start", ssdt))?;
         std::fs::write(acpi_dir.join(ssdt), &bytes)?;
         generated_acpi.push(ssdt.clone());
     }
@@ -1194,6 +1281,7 @@ pub fn synthesize_efi_bundle(
     // 2. Stage OpenCore 1.0.8 binaries, HfsPlus.efi, and all required hardware kexts
     let mut oc_bundled = false;
     let mut ocval_bin: Option<PathBuf> = None;
+    let mut macserial_bin: Option<PathBuf> = None;
     let mut available_drivers = HashSet::new();
 
     if let Some(cache) = opencore_cache_dir {
@@ -1210,23 +1298,46 @@ pub fn synthesize_efi_bundle(
                 }
             }
             oc_bundled = true;
+        } else {
+            bail!("The OpenCore download is incomplete. Delete {} and build again.", cache_info.cache_root);
         }
         // Cache and copy HfsPlus.efi
         let hfs_cached = cache.join("HfsPlus.efi");
-        if !hfs_cached.exists() {
-            if let Ok(b) = download_bytes(HFSPLUS_EFI_URL) {
-                if b.len() > 1024 {
-                    let _ = std::fs::write(&hfs_cached, &b);
-                }
+        match ensure_download(HFSPLUS_EFI_URL, &hfs_cached) {
+            Ok(()) => {
+                std::fs::copy(&hfs_cached, drivers_dir.join("HfsPlus.efi"))?;
+                available_drivers.insert("HfsPlus.efi".to_string());
             }
-        }
-        if hfs_cached.exists() {
-            std::fs::copy(&hfs_cached, drivers_dir.join("HfsPlus.efi"))?;
-            available_drivers.insert("HfsPlus.efi".to_string());
+            Err(e) => missing.push(MissingPart {
+                name: "HfsPlus.efi".to_string(),
+                reason: format!("{:#}. macOS Recovery won't appear in the boot menu without it", e),
+            }),
         }
         // Download & stage all required kexts from verified release URLs (OS-matched for AirportItlwm)
-        let _ = ensure_and_stage_kexts(&plan.required_kexts, &plan.target_macos, cache, &kexts_dir);
+        let absent = ensure_and_stage_kexts(&plan.required_kexts, &plan.target_macos, cache, &kexts_dir);
+        if let Some(part) = absent.iter().find(|p| ["Lilu.kext", "VirtualSMC.kext"].contains(&p.name.as_str())) {
+            bail!("Couldn't get {}, which macOS needs to start: {}", part.name, part.reason);
+        }
+        missing.extend(absent);
         ocval_bin = cache_info.ocvalidate_path.map(PathBuf::from);
+        macserial_bin = cache_info.macserial_path.map(PathBuf::from);
+    }
+
+    let identity = if plan.genuine_mac {
+        Identity::keep_original()
+    } else if let Some(kept) = installed_config.and_then(|xml| Identity::from_config(xml, &plan.recommended_smbios)) {
+        kept
+    } else {
+        identity::load_or_create(out_dir, &plan.recommended_smbios, macserial_bin.as_deref()).unwrap_or_else(|e| {
+            warnings.push(format!("Couldn't make a serial number for this PC: {:#}.", e));
+            shared_identity(&plan.recommended_smbios)
+        })
+    };
+    if identity.is_shared() {
+        warnings.push(
+            "This EFI uses a serial number that other OpenDarwinBoot builds share. Give it its own before signing in to iMessage or FaceTime."
+                .to_string(),
+        );
     }
 
     // Generate hardware-matched codeless UTBMap.kext if required by the plan
@@ -1248,20 +1359,22 @@ pub fn synthesize_efi_bundle(
         }
     }
 
-    let cfg_xml = generate_config_plist_xml(plan, &available_kexts, &kext_exec_paths, &available_drivers);
+    let available_ssdts: HashSet<String> = generated_acpi.iter().cloned().collect();
+    let cfg_xml = generate_config_plist_xml(
+        plan,
+        &available_kexts,
+        &kext_exec_paths,
+        &available_drivers,
+        &available_ssdts,
+        &identity,
+    )?;
     let cfg_path = oc_dir.join("config.plist");
     std::fs::write(&cfg_path, cfg_xml)?;
 
     let (ocvalidate_passed, ocvalidate_output) = if let Some(val_bin) = ocval_bin {
         if val_bin.exists() {
             let mut cmd = Command::new(&val_bin);
-            cmd.arg(&cfg_path).stdin(std::process::Stdio::null());
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
-            let out = cmd.output()?;
+            let out = odb_host::run(cmd.arg(&cfg_path), TOOL_LIMIT)?;
             let combined = format!(
                 "{}{}",
                 String::from_utf8_lossy(&out.stdout),
@@ -1297,7 +1410,33 @@ pub fn synthesize_efi_bundle(
         ocvalidate_output,
         bundled_kexts,
         bundled_drivers,
+        missing,
+        warnings,
     })
+}
+
+/// Get one precompiled ACPI table, checking that it really is one.
+fn fetch_ssdt(name: &str, cache: &Path) -> Result<Vec<u8>> {
+    let url = dortania_ssdt_url(name).context("There is no download for it")?;
+    let cached = cache.join(name);
+    for attempt in 0..2 {
+        ensure_download(url, &cached)?;
+        let bytes = std::fs::read(&cached)?;
+        if is_valid_ssdt(&bytes) {
+            return Ok(bytes);
+        }
+        if attempt == 0 {
+            std::fs::remove_file(&cached)?;
+        }
+    }
+    bail!("The downloaded file isn't a valid ACPI table");
+}
+
+fn is_valid_ssdt(bytes: &[u8]) -> bool {
+    bytes.len() > 36
+        && &bytes[..4] == b"SSDT"
+        && u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize == bytes.len()
+        && bytes.iter().fold(0u8, |a, &b| a.wrapping_add(b)) == 0
 }
 
 #[cfg(test)]
@@ -1305,16 +1444,122 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_ssdt_checksum_validity() {
-        for table in [
-            synthesize_ssdt_ec("PCI0.LPCB"),
-            synthesize_ssdt_usbx(),
-            synthesize_ssdt_plug(),
-            synthesize_ssdt_awac(),
-        ] {
-            assert_eq!(&table[0..4], b"SSDT");
-            let sum: u8 = table.iter().fold(0u8, |a, &b| a.wrapping_add(b));
-            assert_eq!(sum, 0, "ACPI table checksum must sum to 0 mod 256");
+    fn every_download_can_be_checked() {
+        // Only the code above this module, because the text searched for would find itself
+        let source = include_str!("lib.rs").split("mod tests {").next().unwrap();
+        let urls: Vec<&str> = source.split('"').filter(|s| s.starts_with("https://github.com/")).collect();
+        assert!(urls.len() > 25, "{}", urls.len());
+        for url in urls {
+            assert!(checksum_for(url).is_some(), "{url}");
         }
+    }
+
+    #[test]
+    fn changed_downloads_are_rejected() {
+        let path = std::env::temp_dir().join(format!("odb_checksum_{}", std::process::id()));
+        // Known values for "hello\n": `sha256sum` and `git hash-object`
+        let sums = [
+            Checksum::Sha256("5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"),
+            Checksum::Git("ce013625030ba8dba906f756967f9e9ca394464a"),
+            Checksum::Size(6),
+        ];
+        std::fs::write(&path, b"hello\n").unwrap();
+        assert!(sums.iter().all(|sum| check_download(&path, *sum).is_ok()));
+        std::fs::write(&path, b"hello").unwrap();
+        assert!(sums.iter().all(|sum| check_download(&path, *sum).is_err()));
+        std::fs::remove_file(&path).unwrap();
+        assert!(sums.iter().all(|sum| check_download(&path, *sum).is_err()), "missing");
+    }
+
+    #[test]
+    fn test_ssdt_checksum_validity() {
+        let table = build_acpi_ssdt(b"SSDTTEST", b"\x10\x05_SB_");
+        assert!(is_valid_ssdt(&table));
+
+        let mut damaged = table.clone();
+        damaged[40] ^= 0xFF;
+        assert!(!is_valid_ssdt(&damaged));
+        assert!(!is_valid_ssdt(&table[..table.len() - 1]));
+        assert!(!is_valid_ssdt(&build_acpi_ssdt(b"SSDTTEST", b"")), "an empty table does nothing");
+        assert!(!is_valid_ssdt(b"<html>404</html>"));
+    }
+
+    fn plan() -> BuildPlan {
+        BuildPlan {
+            target_macos: "ventura-13".to_string(),
+            recommended_smbios: "Macmini8,1".to_string(),
+            boot_args: "-v".to_string(),
+            csr_active_config_hex: "03080000".to_string(),
+            required_ssdt_patches: vec!["SSDT-AWAC.aml".to_string(), "SSDT-PMC.aml".to_string()],
+            required_kexts: vec!["Lilu.kext".to_string(), "VirtualSMC.kext".to_string()],
+            opencore_quirks: vec![],
+            gpu_bindings: vec![],
+            warnings_and_actions: vec![],
+            device_properties: vec![],
+            booter_quirks: Default::default(),
+            kernel_quirks: Default::default(),
+            hardware_compatibility: vec![],
+            bios_checklist: vec![],
+            usb_port_map: vec![],
+            readiness: Default::default(),
+            spoof_comet_lake_cpuid: false,
+            genuine_mac: false,
+        }
+    }
+
+    #[test]
+    fn sip_setting_follows_the_plan() {
+        assert_eq!(csr_base64("ef0f0000").unwrap(), "7w8AAA==");
+        assert_eq!(csr_base64("03080000").unwrap(), "AwgAAA==");
+        assert_eq!(csr_base64("00000000").unwrap(), "AAAAAA==");
+        assert!(csr_base64("ef0f").is_err());
+        assert!(csr_base64("zzzzzzzz").is_err());
+    }
+
+    #[test]
+    fn config_lists_only_what_is_there() {
+        let mut p = plan();
+        let config = |p: &BuildPlan| {
+            generate_config_plist_xml(
+                p,
+                &HashSet::from(["Lilu.kext".to_string()]),
+                &HashMap::new(),
+                &HashSet::from(["OpenRuntime.efi".to_string()]),
+                &HashSet::from(["SSDT-AWAC.aml".to_string()]),
+                &shared_identity("Macmini8,1"),
+            )
+            .unwrap()
+        };
+        let xml = config(&p);
+        assert!(xml.contains("SSDT-AWAC.aml") && !xml.contains("SSDT-PMC.aml"));
+        assert!(xml.contains("Lilu.kext") && !xml.contains("<string>VirtualSMC.kext</string>"));
+        assert!(xml.contains("<key>csr-active-config</key><data>AwgAAA==</data>"));
+        assert!(xml.contains("<key>Cpuid1Data</key><data></data>"));
+        assert_eq!(Identity::from_config(&xml, "Macmini8,1"), Some(shared_identity("Macmini8,1")));
+
+        p.spoof_comet_lake_cpuid = true;
+        assert!(config(&p).contains("<key>Cpuid1Data</key><data>VQYKAAAAAAAAAAAAAAAAAA==</data>"));
+    }
+
+    #[test]
+    fn an_offline_build_says_what_is_missing() {
+        let dir = std::env::temp_dir().join(format!("odb_synth_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let stale = dir.join("EFI/OC/ACPI/SSDT-OLD.aml");
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&stale, b"old").unwrap();
+
+        let s = synthesize_efi_bundle(&plan(), &dir, None, None).unwrap();
+        assert!(!stale.exists());
+        assert!(s.generated_acpi_tables.is_empty());
+        assert_eq!(s.missing.len(), 2);
+        assert!(s.warnings.iter().any(|w| w.contains("share")), "a shared serial number is never silent");
+
+        // An identity already on the drive is kept
+        let xml = std::fs::read_to_string(&s.config_plist_path).unwrap().replace("C07YW0ZDJYVX", "C07MYOWNSERL");
+        let s = synthesize_efi_bundle(&plan(), &dir, None, Some(&xml)).unwrap();
+        assert!(std::fs::read_to_string(&s.config_plist_path).unwrap().contains("C07MYOWNSERL"));
+        assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

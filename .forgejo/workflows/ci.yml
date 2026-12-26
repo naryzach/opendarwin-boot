@@ -36,3 +36,9 @@ jobs:
         run: |
           npm ci
           npm run build
+          # The tests are TypeScript, which Node runs directly from 22.18
+          if node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=18)?0:1)'; then
+            npm test
+          else
+            echo "::warning::Studio tests skipped: this runner has Node $(node --version), and they need 22.18 or later"
+          fi

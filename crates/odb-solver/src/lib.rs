@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
 
+pub mod compat;
+use compat::{GpuSupport, Readiness};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GpuCatalog {
     pub schema_version: String,
@@ -16,9 +19,13 @@ pub struct GpuArchEntry {
     pub vendor_id: String,
     pub device_ids: Vec<String>,
     pub marketing_names: Vec<String>,
+    #[serde(default)]
     pub gsp_firmware: Option<String>,
+    // Catalog 0.3 renamed these two fields; both spellings are accepted
+    #[serde(default, alias = "shader_isa")]
     pub nak_isa: Option<String>,
     pub driver_kext: String,
+    #[serde(alias = "maturity")]
     pub status: String,
 }
 
@@ -136,6 +143,15 @@ pub struct BuildPlan {
     pub bios_checklist: Vec<String>,
     #[serde(default)]
     pub usb_port_map: Vec<UsbMappedPort>,
+    /// Whether macOS is expected to start with this plan, and what won't work.
+    #[serde(default)]
+    pub readiness: Readiness,
+    /// The processor is newer than any Mac's, so it has to be presented as a 10th-generation one.
+    #[serde(default)]
+    pub spoof_comet_lake_cpuid: bool,
+    /// A real Mac, which must keep its own serial number.
+    #[serde(default)]
+    pub genuine_mac: bool,
 }
 
 fn is_legacy_usb_macos(target_macos: &str) -> bool {
@@ -160,6 +176,11 @@ fn intel_cpu_generation(cpu_name: &str) -> Option<u32> {
                 if let Ok(gen) = digits[..2].parse::<u32>() {
                     return Some(gen);
                 }
+            } else if digits.len() == 4 && digits.starts_with('1') {
+                // Laptop parts from 10th gen on: i7-1065G7, i5-1135G7, i7-1260P
+                if let Ok(gen) = digits[..2].parse::<u32>() {
+                    return Some(gen);
+                }
             } else if digits.len() == 4 {
                 if let Ok(gen) = digits[..1].parse::<u32>() {
                     return Some(gen);
@@ -167,7 +188,8 @@ fn intel_cpu_generation(cpu_name: &str) -> Option<u32> {
             }
         }
     }
-    None
+    // Core Ultra restarted the numbering; the first ones followed the 14th generation
+    (up.contains("CORE") && up.contains("ULTRA")).then_some(15)
 }
 
 fn intel_cpu_has_igpu(cpu_name: &str) -> bool {
@@ -219,9 +241,18 @@ pub fn solve_build_plan(
     catalog_path: Option<&Path>,
     target_macos: &str,
 ) -> Result<BuildPlan> {
-    let catalog: Option<GpuCatalog> = catalog_path
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str(&s).ok());
+    let mut catalog_problem = None;
+    let catalog: Option<GpuCatalog> = catalog_path.and_then(|p| {
+        let parsed = std::fs::read_to_string(p)
+            .map_err(|e| e.to_string())
+            .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()));
+        parsed
+            .map_err(|e| {
+                catalog_problem = Some(format!("The GPU catalog at {} couldn't be used: {}", p.display(), e))
+            })
+            .ok()
+    });
+    let darwin = compat::darwin_major(target_macos);
 
     let mut kexts: BTreeSet<String> = ["Lilu.kext", "VirtualSMC.kext"]
         .into_iter()
@@ -240,7 +271,9 @@ pub fn solve_build_plan(
     .into_iter()
     .map(String::from)
     .collect();
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<String> = catalog_problem.into_iter().collect();
+    let mut blockers: Vec<String> = Vec::new();
+    let mut cautions: Vec<String> = Vec::new();
     let mut gpu_bindings = Vec::new();
     let mut device_properties: Vec<DevicePropertyBlock> = Vec::new();
     let mut hardware_compat = Vec::new();
@@ -272,7 +305,7 @@ pub fn solve_build_plan(
                 gpu_bindings: Vec::new(),
                 warnings_and_actions: vec![
                     format!(
-                        "Genuine Apple Silicon Mac detected ({}): macOS boots natively via iBoot without OpenCore. Use Virtual Machines (HVF native speed) or Boot & EFI Builder / Mac Drives to build installers or repair external Intel/AMD PC macOS drives.",
+                        "This is an Apple silicon Mac ({}). It starts macOS by itself and doesn't use OpenCore. You can still run virtual machines, and make or repair boot drives for other computers.",
                         profile.board.product
                     ),
                 ],
@@ -289,6 +322,12 @@ pub fn solve_build_plan(
                 }],
                 bios_checklist: vec!["Apple Silicon Mac: No BIOS/UEFI changes needed.".to_string()],
                 usb_port_map: Vec::new(),
+                readiness: Readiness::new(
+                    vec!["This Mac starts macOS by itself and can't use OpenCore. Build on the PC that will run it.".to_string()],
+                    Vec::new(),
+                ),
+                spoof_comet_lake_cpuid: false,
+                genuine_mac: true,
             });
         } else {
             // Genuine Intel Mac: minimal OpenCore (Lilu + RestrictEvents) for extending macOS support on older Intel Macs
@@ -303,7 +342,7 @@ pub fn solve_build_plan(
                 gpu_bindings: Vec::new(),
                 warnings_and_actions: vec![
                     format!(
-                        "Genuine Intel Mac detected ({}): Apple hardware drivers & SMC are built-in. OpenDarwinBoot generates a minimal OpenCore overlay (Lilu + RestrictEvents, no Hackintosh SSDTs/VirtualSMC) to extend newer macOS versions or create bootable drives.",
+                        "This is an Intel Mac ({}). Apple's drivers already cover its hardware, so only a small OpenCore setup is built, for running newer macOS releases.",
                         profile.board.product
                     ),
                 ],
@@ -328,6 +367,16 @@ pub fn solve_build_plan(
                 }],
                 bios_checklist: vec!["Genuine Intel Mac: Hold Option (Alt) at startup to pick EFI Boot or macOS Installer.".to_string()],
                 usb_port_map: Vec::new(),
+                readiness: Readiness::new(
+                    if darwin.is_some_and(|d| d > compat::TAHOE) {
+                        vec![no_intel_release(darwin)]
+                    } else {
+                        Vec::new()
+                    },
+                    vec!["This is a minimal setup. If this Mac's graphics or Wi-Fi were dropped from the macOS version you chose, they won't work without extra patching.".to_string()],
+                ),
+                spoof_comet_lake_cpuid: false,
+                genuine_mac: true,
             });
         }
     }
@@ -357,6 +406,7 @@ pub fn solve_build_plan(
     let mut is_amd = false;
     let mut intel_gen: Option<u32> = None;
     let mut cpu_has_igpu = false;
+    let mut spoof_comet_lake_cpuid = false;
 
     for cpu in &profile.cpu {
         let v = cpu.vendor.to_lowercase();
@@ -375,18 +425,16 @@ pub fn solve_build_plan(
                 device_name: cpu.name.clone(),
                 pci_id: "AMD x86_64".to_string(),
                 status: "quirk_needed".to_string(),
-                assigned_driver: "VirtualSMC.kext + AMD Vanilla Kernel Patches".to_string(),
-                notes: "Requires AMD Vanilla OpenCore kernel patches and supported AMD GPU.".to_string(),
+                assigned_driver: "Needs AMD Vanilla kernel patches (not included)".to_string(),
+                notes: "macOS won't start on an AMD processor until you add the AMD Vanilla patches to config.plist.".to_string(),
             });
-            if !cpu.has_avx512 {
-                warnings.push(
-                    "AMD Zen CPU without AVX-512 detected: OpenDarwinCPU.kext #UD AVX-512 emulator recommended for macOS Ventura+ workloads."
-                        .to_string(),
-                );
-            }
+            blockers.push(
+                "AMD processors need the AMD Vanilla kernel patches, which this tool doesn't add yet. Add them to Kernel > Patch in config.plist before starting macOS."
+                    .to_string(),
+            );
         } else {
             intel_gen = intel_cpu_generation(&cpu.name);
-            cpu_has_igpu = intel_cpu_has_igpu(&cpu.name);
+            cpu_has_igpu = intel_cpu_has_igpu(&cpu.name) && intel_gen.is_some_and(|g| (7..=10).contains(&g));
             kexts.insert("SMCProcessor.kext".to_string());
             kexts.insert("SMCSuperIO.kext".to_string());
             ssdts.insert("SSDT-PLUG-DRTNIA.aml".to_string());
@@ -430,30 +478,52 @@ pub fn solve_build_plan(
                 category: "CPU".to_string(),
                 device_name: cpu.name.clone(),
                 pci_id: format!("Intel Gen {}", intel_gen.map(|g| g.to_string()).unwrap_or_else(|| "x86_64".to_string())),
-                status: "supported".to_string(),
+                status: if intel_gen.is_some_and(|g| g >= 11) { "quirk_needed" } else { "supported" }.to_string(),
                 assigned_driver: "VirtualSMC.kext + SMCProcessor.kext + SSDT-PLUG-DRTNIA.aml".to_string(),
-                notes: "Native Intel XCPM power management supported across Catalina through Tahoe (x86_64).".to_string(),
+                notes: if intel_gen.is_some_and(|g| g >= 11) {
+                    "Newer than any Intel Mac, so it is presented to macOS as a 10th-generation processor.".to_string()
+                } else {
+                    "Native Intel XCPM power management supported across Catalina through Tahoe (x86_64).".to_string()
+                },
             });
+            if intel_gen.is_some_and(|g| g >= 11) {
+                spoof_comet_lake_cpuid = true;
+                cautions.push(format!(
+                    "No Mac ever used a processor as new as the {}. It is presented to macOS as an older one, which this project hasn't tested.",
+                    cpu.name.trim()
+                ));
+            }
         }
     }
 
-    // GPU analysis against gpu-catalog.json + iGPU fallback for unsupported NVIDIA GPUs
-    let mut has_supported_amd_dgpu = false;
-    let mut has_unsupported_nvidia = false;
-    let mut has_visible_intel_igpu = false;
+    // Which graphics devices can drive a display under macOS, going by Apple's own drivers
+    let gpu_support = |vid: &str, did: &str| match vid {
+        "0x1002" => compat::amd_gpu_support(did),
+        "0x8086" => compat::intel_gpu_support(did, intel_gen),
+        _ => GpuSupport::Unsupported,
+    };
+    let gpu_works = |vid: &str| {
+        profile.gpus.iter().any(|g| {
+            g.vendor_id.eq_ignore_ascii_case(vid)
+                && gpu_support(vid, &g.device_id.to_lowercase()).works_on(darwin)
+        })
+    };
+    let has_supported_amd_dgpu = gpu_works("0x1002");
+    let has_visible_intel_igpu = gpu_works("0x8086");
+    let intel_igpu_listed = profile.gpus.iter().any(|g| g.vendor_id.eq_ignore_ascii_case("0x8086"));
+    // With a graphics card fitted, many boards hide the processor's graphics until the BIOS enables it
+    let use_intel_igpu_display = !is_amd
+        && !has_supported_amd_dgpu
+        && (has_visible_intel_igpu || (cpu_has_igpu && !intel_igpu_listed));
+    let has_display = has_supported_amd_dgpu || use_intel_igpu_display;
 
     for gpu in &profile.gpus {
         let vid = gpu.vendor_id.to_lowercase();
         let did = gpu.device_id.to_lowercase();
         let pci_id = format!("{}:{}", vid, did);
 
-        if vid == "0x1002" {
-            has_supported_amd_dgpu = true;
-        } else if vid == "0x8086" {
-            has_visible_intel_igpu = true;
-        } else if vid == "0x10de" {
-            has_unsupported_nvidia = true;
-        }
+        let support = gpu_support(&vid, &did);
+        let works = support.works_on(darwin);
 
         let mut matched = false;
         if let Some(cat) = &catalog {
@@ -499,86 +569,116 @@ pub fn solve_build_plan(
                     assigned_kext: "WhateverGreen.kext".to_string(),
                     gsp_firmware: None,
                     nak_isa: None,
-                    support_tier: "opencore_supported".to_string(),
+                    support_tier: if works { "opencore_supported" } else { "no_macos_driver" }.to_string(),
                 });
             }
         }
 
-        if vid == "0x10de" {
-            hardware_compat.push(HardwareDriverItem {
-                category: "Discrete GPU".to_string(),
-                device_name: gpu.name.clone(),
-                pci_id,
-                status: "unsupported_disabled".to_string(),
-                assigned_driver: "Disabled in macOS via -wegnoegpu (WhateverGreen.kext)".to_string(),
-                notes: "No bare-metal macOS Metal driver for RTX Turing/Ampere/Ada/Blackwell yet; disabled cleanly on macOS boot so Intel UHD iGPU can drive macOS with full Metal acceleration.".to_string(),
-            });
-        } else if vid == "0x1002" {
+        let category = if vid == "0x8086" { "Integrated GPU" } else { "Discrete GPU" }.to_string();
+        if works && vid == "0x1002" {
             extra_boot_args.push("agdpmod=pikera".to_string());
             hardware_compat.push(HardwareDriverItem {
-                category: "Discrete GPU".to_string(),
+                category,
                 device_name: gpu.name.clone(),
                 pci_id,
                 status: "supported".to_string(),
                 assigned_driver: "WhateverGreen.kext + agdpmod=pikera".to_string(),
-                notes: "Native macOS Metal acceleration via AMD Radeon driver.".to_string(),
+                notes: "Apple includes a driver for this card, so graphics acceleration works.".to_string(),
             });
-        } else if vid == "0x8086" {
+        } else if works {
             hardware_compat.push(HardwareDriverItem {
-                category: "Integrated GPU".to_string(),
+                category,
                 device_name: gpu.name.clone(),
                 pci_id,
                 status: "supported".to_string(),
                 assigned_driver: "WhateverGreen.kext".to_string(),
-                notes: "Native Intel QuickSync & Metal acceleration.".to_string(),
+                notes: "Apple includes a driver for these graphics, so acceleration works.".to_string(),
+            });
+        } else {
+            let reason = match support {
+                GpuSupport::Since(min) => format!("Apple's driver for it starts with {}.", compat::release_name(min)),
+                GpuSupport::Until(max) => format!("Apple's driver for it ends with {}.", compat::release_name(max)),
+                GpuSupport::Unverified => "It isn't on the list of graphics hardware macOS is known to support.".to_string(),
+                GpuSupport::Unsupported => "Apple has no driver for it.".to_string(),
+            };
+            hardware_compat.push(HardwareDriverItem {
+                category,
+                device_name: gpu.name.clone(),
+                pci_id,
+                status: if has_display { "unsupported_disabled" } else { "unsupported" }.to_string(),
+                assigned_driver: if has_display {
+                    "Turned off in macOS so other graphics can drive the display".to_string()
+                } else {
+                    "None: basic display output only".to_string()
+                },
+                notes: reason,
+            });
+        }
+    }
+    if !has_display {
+        let names: Vec<&str> = profile.gpus.iter().map(|g| g.name.trim()).collect();
+        cautions.push(format!(
+            "No graphics acceleration: macOS has no driver for {}. The desktop will be slow and apps that need Metal won't run.",
+            if names.is_empty() { "the graphics in this computer".to_string() } else { names.join(" or ") }
+        ));
+    }
+
+    // Turn off graphics cards macOS can't use, as long as something else can drive the display. This
+    // hides them at the PCI level, which also covers cards newer than WhateverGreen knows about.
+    let unusable: Vec<_> = profile
+        .gpus
+        .iter()
+        .filter(|g| {
+            let vid = g.vendor_id.to_lowercase();
+            vid != "0x8086" && !gpu_support(&vid, &g.device_id.to_lowercase()).works_on(darwin)
+        })
+        .collect();
+    if has_display {
+        for gpu in &unusable {
+            let Some(pci_path) = windows_location_to_opencore_pci_path(&gpu.pnp_or_bdf)
+                .or_else(|| use_intel_igpu_display.then(|| "PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)".to_string()))
+            else {
+                cautions.push(format!(
+                    "{} should be turned off in macOS, but its slot couldn't be identified. If the screen stays black, remove the card.",
+                    gpu.name.trim()
+                ));
+                continue;
+            };
+            if device_properties.iter().any(|b| b.pci_path == pci_path) {
+                continue;
+            }
+            let entry = |key: &str, value_type: &str, value: &str| DevicePropertyEntry {
+                key: key.to_string(),
+                value_type: value_type.to_string(),
+                value: value.to_string(),
+            };
+            device_properties.push(DevicePropertyBlock {
+                pci_path,
+                comment: format!("Disable unsupported {} in macOS (IOKit PCI spoof)", gpu.name),
+                properties: vec![
+                    entry("IOName", "string", "#display"),
+                    entry("class-code", "data", "/////w=="), // FFFFFFFF
+                    entry("disable-gpu", "data", "AQAAAA=="), // 01000000
+                    entry("name", "string", "#display"),
+                ],
             });
         }
     }
 
     // Configure Intel Coffee Lake / Comet Lake UHD 630 iGPU when present or available on CPU
-    let use_intel_igpu_display = !is_amd && !has_supported_amd_dgpu && (has_visible_intel_igpu || cpu_has_igpu);
     if use_intel_igpu_display {
         kexts.insert("WhateverGreen.kext".to_string());
-        if has_unsupported_nvidia {
+        if !unusable.is_empty() {
             extra_boot_args.push("-wegnoegpu".to_string());
-            // Unconditionally hide unsupported NVIDIA PCIe dGPUs (e.g. RTX 5070 Ti Blackwell whose PCI ID
-            // post-dates WhateverGreen 1.6.9) at the IOKit PCI matching layer via DeviceProperties spoof!
-            for gpu in &profile.gpus {
-                if gpu.vendor_id.eq_ignore_ascii_case("0x10de") {
-                    let pci_path = windows_location_to_opencore_pci_path(&gpu.pnp_or_bdf)
-                        .unwrap_or_else(|| "PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)".to_string());
-                    if !device_properties.iter().any(|b| b.pci_path == pci_path) {
-                        device_properties.push(DevicePropertyBlock {
-                            pci_path,
-                            comment: format!("Disable unsupported {} in macOS (IOKit PCI spoof)", gpu.name),
-                            properties: vec![
-                                DevicePropertyEntry {
-                                    key: "IOName".to_string(),
-                                    value_type: "string".to_string(),
-                                    value: "#display".to_string(),
-                                },
-                                DevicePropertyEntry {
-                                    key: "class-code".to_string(),
-                                    value_type: "data".to_string(),
-                                    value: "/////w==".to_string(), // FFFFFFFF
-                                },
-                                DevicePropertyEntry {
-                                    key: "disable-gpu".to_string(),
-                                    value_type: "data".to_string(),
-                                    value: "AQAAAA==".to_string(), // 01000000
-                                },
-                                DevicePropertyEntry {
-                                    key: "name".to_string(),
-                                    value_type: "string".to_string(),
-                                    value: "#display".to_string(),
-                                },
-                            ],
-                        });
-                    }
-                }
-            }
-            warnings.push(
-                "Unsupported NVIDIA RTX GPU detected alongside an Intel CPU with UHD iGPU: disabled dGPU via both IOKit DeviceProperties spoof (class-code=FFFFFFFF, disable-gpu) and '-wegnoegpu' so macOS boots cleanly on Intel UHD Graphics."
+            let names: Vec<&str> = unusable.iter().map(|g| g.name.trim()).collect();
+            warnings.push(format!(
+                "{} is turned off in macOS because Apple has no driver for it. Connect your monitor to the motherboard, not the graphics card.",
+                names.join(" and ")
+            ));
+        }
+        if !has_visible_intel_igpu {
+            cautions.push(
+                "The processor's built-in graphics are turned off in the BIOS. Turn on Internal Graphics before starting macOS, or there will be no picture."
                     .to_string(),
             );
         }
@@ -685,7 +785,7 @@ pub fn solve_build_plan(
                     pci_id: "0x8086:0x3e98".to_string(),
                     status: "quirk_needed".to_string(),
                     assigned_driver: "WhateverGreen.kext + AAPL,ig-platform-id=07009B3E".to_string(),
-                    notes: "Currently hidden in Windows because BIOS disables iGPU when dGPU is active. Set BIOS 'Internal Graphics = Enabled' + 'DVMT Pre-Allocated = 64M' for full macOS Metal acceleration.".to_string(),
+                    notes: "Currently hidden in Windows because BIOS disables iGPU when dGPU is active. Set BIOS 'Internal Graphics = Enabled' + 'DVMT Pre-Allocated = 64M' to use it in macOS.".to_string(),
                 });
             }
         }
@@ -695,6 +795,7 @@ pub fn solve_build_plan(
     let mut has_nvme = false;
     let mut has_intel_wifi = false;
     let mut alcid: Option<u32> = None;
+    let mut no_onboard_audio = false;
 
     for dev in &profile.pci_devices {
         let vid = dev.vendor_id.to_lowercase();
@@ -827,12 +928,8 @@ pub fn solve_build_plan(
 
             let supports_native_airport_itlwm = !wifi_kexts.contains(&"itlwm.kext");
             if profile.windows_fast_startup_enabled == Some(true) {
-                warnings.push(
-                    "Windows Fast Startup (HiberbootEnabled=1) is ENABLED — this locks Intel CNVi Wi-Fi radios (AC-9560/AX201/AX211) across reboots so macOS Wi-Fi stays stuck Off. Disable Fast Startup in Studio and perform one full PSU power-off (10s) before booting macOS."
-                        .to_string(),
-                );
                 bios_checklist.push(
-                    "Windows Power Options: Disable Fast Startup (HiberbootEnabled=0) + full cold shutdown (10s power drain) to prevent Intel CNVi Wi-Fi lock".to_string(),
+                    "Windows (not BIOS): turn off Fast Startup, shut down and unplug the PC for ten seconds. Otherwise Intel Wi-Fi can stay off in macOS.".to_string(),
                 );
             }
             hardware_compat.push(HardwareDriverItem {
@@ -859,6 +956,7 @@ pub fn solve_build_plan(
             || (vid == "0x10de" && did == "0x1aeb")
         {
             kexts.insert("AppleALC.kext".to_string());
+            let audio_works = darwin.map_or(true, |d| d < compat::TAHOE);
             let chosen_alcid = if board_mfg_upper.contains("GIGABYTE") && board_upper.contains("Z390") {
                 11 // Realtek ALC1220-VB on Gigabyte Z390 AORUS PRO / MASTER / ULTRA
             } else {
@@ -869,10 +967,17 @@ pub fn solve_build_plan(
                 category: "Audio (Onboard)".to_string(),
                 device_name: format!("{} ({})", dev.name, if chosen_alcid == 11 { "Realtek ALC1220-VB" } else { "HD Audio" }),
                 pci_id,
-                status: "supported".to_string(),
+                status: if audio_works { "supported" } else { "unsupported" }.to_string(),
                 assigned_driver: format!("AppleALC.kext (alcid={})", chosen_alcid),
-                notes: format!("Native onboard audio with layout-id {} (if no sound, try alcid=1 or alcid=7).", chosen_alcid),
+                notes: if audio_works {
+                    format!("Native onboard audio with layout-id {} (if no sound, try alcid=1 or alcid=7).", chosen_alcid)
+                } else {
+                    "macOS 26 removed the driver onboard audio relies on. Use USB, HDMI or Bluetooth audio, or restore AppleHDA by hand.".to_string()
+                },
             });
+            if !audio_works {
+                no_onboard_audio = true;
+            }
         }
         // Discrete C-Media / ASUS Essence STX II PCIe sound card
         else if vid == "0x13f6" && did == "0x8788" {
@@ -1029,7 +1134,30 @@ pub fn solve_build_plan(
         bios_checklist.push("Gigabyte Z390: Super IO / Serial Port: Disabled; Windows 8/10 Features: Other OS".to_string());
     }
 
-    let _ = (has_nvme, has_intel_wifi);
+    let _ = has_nvme;
+
+    if darwin.is_some_and(|d| d > compat::TAHOE) {
+        blockers.push(no_intel_release(darwin));
+    } else if darwin.is_none() {
+        cautions.push(format!("'{}' isn't a macOS version this tool knows, so support couldn't be checked.", target_macos));
+    }
+    let smbios_mismatch = compat::smbios_supported(&recommended_smbios, darwin) == Some(false);
+    if smbios_mismatch {
+        cautions.push(format!(
+            "Apple doesn't support {} on {}. The compatibility check is skipped so it can start, but Software Update may not offer updates.",
+            recommended_smbios,
+            compat::release_name(darwin.unwrap_or(0))
+        ));
+    }
+    if no_onboard_audio {
+        cautions.push("Onboard sound won't work: macOS 26 removed the driver it relies on. USB, HDMI and Bluetooth audio still work.".to_string());
+    }
+    let has_ethernet = hardware_compat.iter().any(|h| h.category == "Ethernet" && h.status == "supported");
+    if !has_ethernet && has_intel_wifi && kexts.contains("itlwm.kext") {
+        cautions.push("Wi-Fi won't work inside the macOS installer with this version, and no supported Ethernet port was found. The installer needs an internet connection.".to_string());
+    } else if !has_ethernet && !has_intel_wifi {
+        cautions.push("No supported network adapter was found. The macOS installer needs an internet connection, so have a compatible USB Ethernet adapter ready.".to_string());
+    }
 
     let mut boot_args_parts = vec![
         "-v".to_string(),
@@ -1041,15 +1169,25 @@ pub fn solve_build_plan(
             boot_args_parts.push(arg);
         }
     }
-    if !legacy_usb && target_macos.to_lowercase().contains("tahoe") {
+    if smbios_mismatch || (!legacy_usb && target_macos.to_lowercase().contains("tahoe")) {
         boot_args_parts.push("-no_compat_check".to_string());
+    }
+
+    // OpenCore loads its own kexts with System Integrity Protection on. Only the experimental NVIDIA
+    // driver needs it off, because that is installed inside macOS and isn't signed by Apple.
+    let has_nvidia = profile.gpus.iter().any(|g| g.vendor_id.eq_ignore_ascii_case("0x10de"));
+    if has_nvidia {
+        warnings.push(
+            "System Integrity Protection is off so the experimental NVIDIA driver can be installed. If you won't use that driver, turn protection on in Boot settings."
+                .to_string(),
+        );
     }
 
     Ok(BuildPlan {
         target_macos: target_macos.to_string(),
         recommended_smbios,
         boot_args: boot_args_parts.join(" "),
-        csr_active_config_hex: "ef0f0000".to_string(),
+        csr_active_config_hex: if has_nvidia { "ef0f0000" } else { "00000000" }.to_string(),
         required_ssdt_patches: ssdts.into_iter().collect(),
         required_kexts: kexts.into_iter().collect(),
         opencore_quirks: quirks.into_iter().collect(),
@@ -1061,5 +1199,48 @@ pub fn solve_build_plan(
         hardware_compatibility: hardware_compat,
         bios_checklist,
         usb_port_map,
+        readiness: Readiness::new(blockers, cautions),
+        spoof_comet_lake_cpuid,
+        genuine_mac: false,
     })
+}
+
+fn no_intel_release(darwin: Option<u32>) -> String {
+    format!(
+        "Apple doesn't make {} for Intel or AMD processors. macOS Tahoe (26) is the last version that can run on this computer.",
+        compat::release_name(darwin.unwrap_or(0))
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn processor_generations_are_read_from_names() {
+        for (name, gen) in [
+            ("Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz", Some(9)),
+            ("12th Gen Intel(R) Core(TM) i7-12700", Some(12)),
+            ("Intel(R) Core(TM) i7-1065G7 CPU", Some(10)),
+            ("11th Gen Intel(R) Core(TM) i5-1135G7", Some(11)),
+            ("12th Gen Intel(R) Core(TM) i7-1260P", Some(12)),
+            ("Intel(R) Core(TM) Ultra 7 265K", Some(15)),
+            ("Intel(R) Xeon(R) W-2145", None),
+        ] {
+            assert_eq!(intel_cpu_generation(name), gen, "{name}");
+        }
+    }
+
+    #[test]
+    fn both_catalog_versions_are_understood() {
+        let old = r#"{"schema_version":"0.2.0","architectures":[{"family":"A","vendor_id":"0x10de","device_ids":["0x1"],
+            "marketing_names":[],"gsp_firmware":"g","nak_isa":"SM_75","driver_kext":"K.kext","status":"planned"}]}"#;
+        let new = r#"{"schema_version":"0.3.0","notes":"n","architectures":[{"vendor":"NVIDIA","family":"A","vendor_id":"0x10de",
+            "device_ids":["0x1"],"marketing_names":[],"shader_isa":"SM_75","driver_kext":"K.kext","maturity":"planned"}]}"#;
+        for text in [old, new] {
+            let catalog: GpuCatalog = serde_json::from_str(text).unwrap();
+            assert_eq!(catalog.architectures[0].status, "planned");
+            assert_eq!(catalog.architectures[0].nak_isa.as_deref(), Some("SM_75"));
+        }
+    }
 }

@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -63,7 +64,7 @@ def render_progress_md(data: dict[str, Any]) -> None:
         f"> **Last Updated:** {data['last_updated']}",
         f"> **Current Active Focus:** **{data['active_milestone']}**",
         f"> **Master Plan Reference:** [`docs/MASTER_PLAN.md`](./docs/MASTER_PLAN.md)",
-        f"> **Repository URL:** `https://github.com/naryzach/opendarwin-boot`",
+        f"> **Repository URL:** `https://git.naryzach.com/user/opendarwin-boot`",
         "",
         "---",
         "",
@@ -375,6 +376,10 @@ def cmd_hw(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
+    # Windows consoles default to a code page that can't print the progress bars
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="opendarwin-boot Hierarchical Plan & Timeline Tracker")
     sub = parser.add_subparsers(dest="cmd", required=True)
 

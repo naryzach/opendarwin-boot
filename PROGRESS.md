@@ -3,7 +3,7 @@
 > **Last Updated:** 2026-11-24
 > **Current Active Focus:** **M4.2 (Proxmox Monterey PoC), M1.1-M1.2 (odb-probe/fetch) & M2.1 (NVDATuring.kext)**
 > **Master Plan Reference:** [`docs/MASTER_PLAN.md`](./docs/MASTER_PLAN.md)
-> **Repository URL:** `https://github.com/naryzach/opendarwin-boot`
+> **Repository URL:** `https://git.naryzach.com/user/opendarwin-boot`
 
 ---
 
@@ -202,7 +202,7 @@
 #### M4.2 — Proxmox Monterey PoC (`VM 210`) & 1-Click Hypervisor Appliance Exporter (Weeks 1-2 | Target: `2026-12-01`)
 *Exit Gate:* Proxmox VM 210 boots macOS Monterey with VFIO GTX 1660 Ti (`pci10de,2182`) & serial/KDK debugging; `odb-vm` automates export
 
-- [-] 🟡 **`S4.2.1`** Complete Proxmox VM 210 (`macos-turing-dev`) Monterey install, dynamic VFIO toggle (`pve-vfio-toggle.sh`) & KDK setup `[Weeks 1-2 -> 2026-12-01]` — *Monterey booted to desktop (1920x1080) on Proxmox VM 210 (192.168.1.30); created ZFS snapshot clean-monterey-desktop*
+- [-] 🟡 **`S4.2.1`** Complete Proxmox VM 210 (`macos-turing-dev`) Monterey install, dynamic VFIO toggle (`pve-vfio-toggle.sh`) & KDK setup `[Weeks 1-2 -> 2026-12-01]` — *Monterey booted to desktop (1920x1080) on Proxmox VM 210 (`<vm-ip>`); created ZFS snapshot clean-monterey-desktop*
   - **Kickoff:** Finish Monterey Stage 2 install on VM 210, copy EFI to `virtio0`, snapshot VM, and test `pve-vfio-toggle.sh` + `10de:2182` passthrough
   - **Hurdle:** *OVMF does not connect `virtio-blk-pci` (`virtio0`) during fast boot unless `UEFI.APFS.GlobalConnect` is enabled, hiding `macOS Installer` in OpenCore* → **Mitigation:** Set `UEFI -> APFS -> GlobalConnect = True` in `EFI/OC/config.plist` (applied on VM 210)
   - **Hurdle:** *Proxmox host (31 GiB total RAM, ~14 GiB used by docker/frigate) OOM-killed VM 210 when configured with 16 GiB RAM during 12 GB installer extraction* → **Mitigation:** Right-size VM 210 to 8192 MB (8 GiB) RAM and 6 cores, leaving >8 GiB free host headroom on pve
@@ -277,10 +277,10 @@ python scripts/track.py hurdle S2.1.2 --issue "WPR2 alignment" --mitigation "Mat
 ## 6. Engineering & Schedule Log
 
 ### 2026-11-16 — Project Kickoff & Architecture Specification
-- Created initial repository on Forgejo targeting NVIDIA GeForce GTX 1660 Ti (`TU116`, `10de:2182`) on Proxmox host `pve` (`100.64.0.124`).
+- Created initial repository on Forgejo targeting NVIDIA GeForce GTX 1660 Ti (`TU116`, `10de:2182`) on Proxmox host `pve` (`<pve-ip>`).
 
 ### 2026-11-17 — Rebranded to OpenDarwinBoot, Completed WebDriver RE & Launched Monterey VM 210
-- Renamed Forgejo repository to `opendarwin-boot` (`https://github.com/naryzach/opendarwin-boot`).
+- Renamed Forgejo repository to `opendarwin-boot` (`https://git.naryzach.com/user/opendarwin-boot`).
 - Completed `S3.1.1`-`S3.1.3`: fetched upstream reference corpus (`open-gpu-kernel-modules` `560.35.03`, `open-gpu-doc`, `IOGraphics`, `IOPCIFamily`, `mesa/nouveau`, `OpenCorePkg`), unpacked `WebDriver-387.10.10.10.40.140.pkg`, and authored `docs/OS_INTERFACE_MAP.md`.
 - Provisioned Proxmox VM `210` (`macos-turing-dev`) using zero-Mac `macrecovery` Monterey recovery image and started macOS Monterey installation onto `Macintosh HD` (`virtio0`).
 - Expanded master plan (`docs/MASTER_PLAN.md`, `tasks.json`, `scripts/track.py`) to 4 Long-Term Pillars (`L1`-`L4`), 16 Medium-Term Subplans (`M1.1`-`M4.4`), and 34 Short-Term Engineering Goals (`S*`) with flexible timeline tracking, kickoff steps, and hurdle/mitigation playbooks.
@@ -300,7 +300,7 @@ python scripts/track.py hurdle S2.1.2 --issue "WPR2 alignment" --mitigation "Mat
 - `S1.1.2` marked `done`: Implemented raw Win32/Linux ACPI (DSDT/FACP/APIC/MCFG/DMAR/SSDT) & SMBIOS dumper + DSDT LPC/EC parser in crates/odb-probe
 - `S1.3.1` marked `in_progress`: Built crates/odb-synth binary AML SSDT compiler (SSDT-EC, SSDT-USBX, SSDT-PLUG, SSDT-AWAC) with verified checksums
 - `S1.3.2` marked `in_progress`: Built OpenCore config.plist XML synthesizer in crates/odb-synth & wired odb-cli synth
-- `S4.2.1` marked `in_progress`: Monterey booted to desktop (1920x1080) on Proxmox VM 210 (192.168.1.30); created ZFS snapshot clean-monterey-desktop
+- `S4.2.1` marked `in_progress`: Monterey booted to desktop (1920x1080) on Proxmox VM 210 (`<vm-ip>`); created ZFS snapshot clean-monterey-desktop
 - `S1.2.1` marked `done`: Implemented native Rust osrecovery.apple.com client, SHA-256 chunklist verifier, and swscan catalog parser in crates/odb-fetch (all tests pass)
 - `S1.4.1` marked `in_progress`: Built pure-Rust GPT + FAT32 boot image writer & Windows/Linux target drive enumerator in crates/odb-flash (verified 64 MB boot image build & drive safety checks on Ryan-i9)
 - `S1.4.2` marked `in_progress`: Scaffolded OpenDarwinBoot Studio (apps/odb-studio, Tauri 2.0 + React/TS) wired to all odb-* crates; Vite build & cargo check pass with 0 errors

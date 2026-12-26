@@ -92,7 +92,7 @@ Unlike Maxwell/Pascal where the host CPU directly programs hundreds of clock/pow
 - During Milestone 4.1 (pre-NVKMS or fallback), uses the UEFI GOP / VBIOS mode or sets up a linear scanout window in BAR1 and returns it via `getApertureRange(kIOFBSystemAperture)`.
 - During Milestone 4.2, links against `nvidia-modeset` (`NVKMS`) compiled into the kext. When `WindowServer` calls `setDisplayMode(mode, depth)`, `NVDATuringFramebuffer` invokes `nvKmsIoctl(NVKMS_IOCTL_SET_MODE)` which drives `TURING_DISP_CORE_CHANNEL_A` (`0xc57d`) over the GSP/RM interface.
 
-### Tier B: Userspace 3D/Compute via Mesa `NVK` + `MoltenVK` vs. `IOAcceleratorFamily2`
+### Tier B: Userspace 3D/Compute via Mesa `NVK` + a Metal-on-Vulkan layer vs. `IOAcceleratorFamily2`
 Rather than blocking 3D/Compute behind a 100% reverse-engineered implementation of Apple's undocumented private `MTLCompilerService` XPC protocol:
 1. **Fast-Path 3D/Compute (M5–M6.1):**
    - Expose `NVDATuringUserClient` (`IOUserClient`) supporting 6 core selectors:
@@ -102,6 +102,7 @@ Rather than blocking 3D/Compute behind a 100% reverse-engineered implementation 
      4. `kNVTuringMethodChannelAlloc` (allocate `TURING_CHANNEL_GPFIFO_A` + map `NV_USERMODE` doorbell to task)
      5. `kNVTuringMethodSubmitPushbuf` (kick GPFIFO + wait/signal timeline syncpoint)
    - Port Mesa's **NVK** (`src/nouveau/vulkan`) winsys backend (~1,200 lines of C in `nvk_ws_drm.c`) to call `IOConnectCallMethod` against `NVDATuringUserClient`.
-   - This immediately gives macOS userspace **full Vulkan 1.3 + NAK shader compilation** on the GTX 1660 Ti, which **MoltenVK** translates to Metal!
+   - This immediately gives macOS userspace **full Vulkan 1.3 + NAK shader compilation** on the GTX 1660 Ti.
+   - **This does not give apps Metal.** MoltenVK implements Vulkan *on top of* Metal, so it needs a working Metal device underneath. Metal apps and `WindowServer` need the opposite: a Metal driver bundle written on top of Vulkan, plus an AIR-to-SPIR-V shader translator. See [`STRATEGY_REVIEW.md`](./STRATEGY_REVIEW.md).
 2. **Native `WindowServer` Compositing Path (M5.3 / M6.2):**
    - Implement `NVDATuringAccelerator` (`IOGraphicsAccelerator2`) for `IOSurface` zero-copy sharing and 2D/Copy Engine compositing blits in `WindowServer`.

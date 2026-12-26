@@ -1,6 +1,8 @@
 use crate::apfs::{ApfsReader, ApfsVolumeSummary};
 use crate::efi_manager::SectorAlignedReader;
-use crate::{install_efi_to_esp, list_target_drives, EspInstallSummary};
+use crate::rawdisk::RawDisk;
+use crate::safety::{self, PartialFile};
+use crate::{replace_esp_efi, EspInstallSummary};
 use anyhow::{bail, Context, Result};
 use fatfs::{FileSystem, FsOptions};
 use flate2::read::DeflateDecoder;
@@ -19,6 +21,23 @@ const ODBIMG_CHUNK_SIZE: usize = 1024 * 1024; // 1 MiB sector-aligned chunks
 const ODBIMG_BATCH_CHUNKS: usize = 8; // 8 MiB batched parallel compression
 const ODBIMG_FLAG_APFS_SPACEMAN: u32 = 1 << 0;
 const ODBIMG_FLAG_DEFLATE: u32 = 1 << 1;
+/// All-zero chunks are recorded, so a restore knows to clear those areas of the target.
+/// Snapshots made before this flag existed just left them out.
+const ODBIMG_FLAG_ZERO_RECORDS: u32 = 1 << 2;
+const ODBIMG_RECORD_SIZE: usize = 24;
+const ODBIMG_MAX_CHUNK: usize = 16 * 1024 * 1024;
+const CODEC_RAW: u8 = 0;
+const CODEC_DEFLATE: u8 = 1;
+const CODEC_ZERO: u8 = 2;
+
+/// Whole-disk snapshots kept as plain sector copies.
+const FORMAT_RAW_DISK: &str = "raw_img";
+/// A copy of a single partition. Writing one to a whole disk would destroy its partition table.
+const FORMAT_RAW_PARTITION: &str = "raw_partition";
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EspBackupInfo {
@@ -36,6 +55,9 @@ pub struct EspBackupInfo {
     pub smbios_model: Option<String>,
     #[serde(default)]
     pub kext_count: Option<usize>,
+    /// Identifies the drive this came from; see `TargetDriveInfo::fingerprint`.
+    #[serde(default)]
+    pub drive_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,7 +70,11 @@ pub struct MacBackupSummary {
     pub backup_path: String,
     pub files_copied: usize,
     pub total_bytes: u64,
+    /// The first items that were left out, with the reason for each.
     pub skipped_items: Vec<String>,
+    /// How many items were left out in total.
+    #[serde(default)]
+    pub skipped_count: usize,
     pub notes: Vec<String>,
 }
 
@@ -79,6 +105,12 @@ pub struct DiskSnapshotInfo {
     pub smbios_model: Option<String>,
     pub snapshot_path: String,
     pub notes: Vec<String>,
+    /// Identifies the drive this came from; see `TargetDriveInfo::fingerprint`.
+    #[serde(default)]
+    pub drive_fingerprint: Option<String>,
+    /// Whether this is a whole-disk snapshot that can be written back to a drive.
+    #[serde(default = "default_true")]
+    pub restorable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +121,11 @@ pub struct DiskRestoreSummary {
     pub chunks_restored: u64,
     pub bytes_written: u64,
     pub elapsed_secs: f64,
+    /// Every restored byte was read back from the drive and matched the snapshot.
+    #[serde(default)]
+    pub verified: bool,
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 fn sanitize_slug(s: &str) -> String {
@@ -140,10 +177,7 @@ fn copy_fat_dir_to_host<T: fatfs::ReadWriteSeek>(
     }
     std::fs::create_dir_all(dest)?;
     for entry in dir.iter() {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
+        let entry = entry.context("Couldn't read part of the EFI partition, so the backup would be incomplete")?;
         let name = entry.file_name();
         if name == "." || name == ".." || name.is_empty() {
             continue;
@@ -174,6 +208,10 @@ fn copy_host_dir_counted(src: &Path, dst: &Path, files: &mut usize, bytes: &mut 
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
+        // Windows keeps this folder for itself and denies access to it
+        if entry.file_name().eq_ignore_ascii_case("System Volume Information") {
+            continue;
+        }
         let sp = entry.path();
         let dp = dst.join(entry.file_name());
         if sp.is_dir() {
@@ -190,11 +228,21 @@ fn copy_host_dir_counted(src: &Path, dst: &Path, files: &mut usize, bytes: &mut 
 /// Read-only full backup of a drive's FAT32 EFI System Partition (Clover, OpenCore, Apple EFI, etc.)
 /// into `<backup_root>/efi/<id>/files/` plus `manifest.json`.
 pub fn backup_esp_bootloader(device_path: &str, backup_root: &Path) -> Result<EspBackupInfo> {
-    let drives = list_target_drives()?;
-    let drive = drives
-        .into_iter()
-        .find(|d| d.device_path.eq_ignore_ascii_case(device_path))
-        .with_context(|| format!("Drive '{}' not found", device_path))?;
+    let mut made = None;
+    let result = copy_esp_to_backup(device_path, backup_root, &mut made);
+    if let (Err(_), Some(dir)) = (&result, made) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    result
+}
+
+/// Sets `made` to the backup folder once it exists, so the caller can remove it on failure.
+fn copy_esp_to_backup(
+    device_path: &str,
+    backup_root: &Path,
+    made: &mut Option<PathBuf>,
+) -> Result<EspBackupInfo> {
+    let drive = safety::find_drive(device_path)?;
     let esp = drive
         .partitions
         .iter()
@@ -206,6 +254,7 @@ pub fn backup_esp_bootloader(device_path: &str, backup_root: &Path) -> Result<Es
     let bkp_dir = backup_root.join("efi").join(&id);
     let files_dir = bkp_dir.join("files");
     std::fs::create_dir_all(&files_dir)?;
+    *made = Some(bkp_dir.clone());
 
     let mut file_count = 0usize;
     let mut total_bytes = 0u64;
@@ -262,6 +311,7 @@ pub fn backup_esp_bootloader(device_path: &str, backup_root: &Path) -> Result<Es
         top_level_efi_dirs: top_efi_dirs,
         smbios_model,
         kext_count,
+        drive_fingerprint: Some(drive.fingerprint),
     };
     std::fs::write(bkp_dir.join("manifest.json"), serde_json::to_string_pretty(&info)?)?;
     Ok(info)
@@ -331,8 +381,13 @@ pub fn list_esp_backups(backup_root: &Path) -> Result<Vec<EspBackupInfo>> {
     Ok(out)
 }
 
-/// Restore a previously saved EFI bootloader backup back onto a non-system drive's ESP.
-pub fn restore_esp_bootloader(device_path: &str, backup_dir: &Path) -> Result<EspInstallSummary> {
+/// Restore a saved EFI bootloader backup onto a non-system drive's ESP.
+/// `expected` is the fingerprint of the drive the user confirmed.
+pub fn restore_esp_bootloader(
+    device_path: &str,
+    backup_dir: &Path,
+    expected: Option<&str>,
+) -> Result<EspInstallSummary> {
     let files_root = backup_dir.join("files");
     let src = if files_root.join("EFI").exists() {
         files_root
@@ -344,16 +399,34 @@ pub fn restore_esp_bootloader(device_path: &str, backup_dir: &Path) -> Result<Es
             backup_dir.display()
         );
     };
-    install_efi_to_esp(device_path, &src)
+    replace_esp_efi(device_path, &src, expected, false)
 }
 
-fn sanitize_rel_filename(name: &str) -> String {
-    name.chars()
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\0'..='\x1f' => '_',
-            _ => c,
-        })
-        .collect()
+/// Running totals for a file-by-file copy out of an APFS volume.
+#[derive(Default)]
+struct CopyTally {
+    files: usize,
+    bytes: u64,
+    skipped: Vec<String>,
+}
+
+/// Copy one file, recording it as skipped if it can't be read in full.
+/// Only problems with the destination (such as a full disk) are returned as errors.
+fn copy_apfs_file<R: Read + Seek>(
+    apfs: &mut ApfsReader<R>,
+    vol: &ApfsVolumeSummary,
+    apfs_path: &str,
+    host_path: &Path,
+    tally: &mut CopyTally,
+) -> Result<()> {
+    match crate::efi_manager::export_apfs_file(apfs, vol, apfs_path, host_path)? {
+        Ok(bytes) => {
+            tally.files += 1;
+            tally.bytes += bytes;
+        }
+        Err(reason) => tally.skipped.push(format!("{} ({})", apfs_path, reason)),
+    }
+    Ok(())
 }
 
 fn export_apfs_dir_recursive<R: Read + Seek, F: FnMut(&str)>(
@@ -361,99 +434,74 @@ fn export_apfs_dir_recursive<R: Read + Seek, F: FnMut(&str)>(
     vol: &ApfsVolumeSummary,
     apfs_path: &str,
     host_dest: &Path,
-    files_copied: &mut usize,
-    total_bytes: &mut u64,
-    skipped: &mut Vec<String>,
-    max_file_bytes: usize,
-    max_total_bytes: u64,
+    tally: &mut CopyTally,
     depth: u8,
     on_progress: &mut F,
-) {
-    if depth > 8 || *total_bytes >= max_total_bytes {
-        return;
+) -> Result<()> {
+    if depth > 64 {
+        tally.skipped.push(format!("{} (folders nested too deeply)", apfs_path));
+        return Ok(());
     }
     let entries = match apfs.list_dir_by_path(vol, apfs_path) {
         Ok(e) => e,
-        Err(_) => return,
+        Err(e) => {
+            tally.skipped.push(format!("{} (folder couldn't be read: {})", apfs_path, e));
+            return Ok(());
+        }
     };
-    let _ = std::fs::create_dir_all(host_dest);
+    std::fs::create_dir_all(host_dest)?;
 
     for ent in entries {
-        if *total_bytes >= max_total_bytes {
-            skipped.push(format!("Stopped at {} MB safety cap", max_total_bytes / (1024 * 1024)));
-            return;
-        }
-        // Skip massive transient macOS caches & Trash directories during user-data backup
+        // Caches and Trash can be huge and are recreated by macOS
         let lo = ent.name.to_ascii_lowercase();
         if matches!(
             lo.as_str(),
             "caches" | ".trash" | ".trashes" | "cache" | "node_modules" | ".spotlight-v100" | ".fseventsd"
         ) {
-            skipped.push(format!("{}/{} (cache/trash skipped)", apfs_path, ent.name));
+            tally.skipped.push(format!("{}/{} (cache or trash)", apfs_path, ent.name));
             continue;
         }
-        let child_apfs = if apfs_path == "/" {
-            format!("/{}", ent.name)
-        } else {
-            format!("{}/{}", apfs_path, ent.name)
-        };
-        let safe_name = sanitize_rel_filename(&ent.name);
+        let child_apfs = format!("{}/{}", apfs_path.trim_end_matches('/'), ent.name);
+        let safe_name = crate::efi_manager::sanitize_export_name(&ent.name);
         if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
             continue;
         }
-        let child_host = host_dest.join(&safe_name);
+        // macOS allows names that Windows can't tell apart, such as "a:b" and "a/b"
+        let child_host = safety::unique_path(&host_dest.join(&safe_name));
 
-        if ent.kind == "dir" {
-            export_apfs_dir_recursive(
-                apfs,
-                vol,
-                &child_apfs,
-                &child_host,
-                files_copied,
-                total_bytes,
-                skipped,
-                max_file_bytes,
-                max_total_bytes,
-                depth + 1,
-                on_progress,
-            );
-        } else if ent.kind == "file" {
-            match apfs.read_file_bytes_by_path(vol, &child_apfs, max_file_bytes) {
-                Ok((_, actual_size, bytes)) => {
-                    if actual_size > max_file_bytes as u64 {
-                        skipped.push(format!(
-                            "{} ({:.1} MB > {} MB single-file cap)",
-                            child_apfs,
-                            actual_size as f64 / 1e6,
-                            max_file_bytes / (1024 * 1024)
-                        ));
-                        continue;
-                    }
-                    if std::fs::write(&child_host, &bytes).is_ok() {
-                        *files_copied += 1;
-                        *total_bytes += bytes.len() as u64;
-                        if *files_copied % 25 == 0 {
-                            on_progress(&format!(
-                                "Backed up {} files ({:.1} MB): {}",
-                                *files_copied,
-                                *total_bytes as f64 / 1e6,
-                                child_apfs
-                            ));
-                        }
-                    }
-                }
-                Err(_) => {
-                    skipped.push(format!("{} (unreadable/compressed)", child_apfs));
+        match ent.kind.as_str() {
+            "dir" => {
+                export_apfs_dir_recursive(apfs, vol, &child_apfs, &child_host, tally, depth + 1, on_progress)?
+            }
+            "file" => {
+                copy_apfs_file(apfs, vol, &child_apfs, &child_host, tally)?;
+                if tally.files % 25 == 0 {
+                    on_progress(&format!(
+                        "Backed up {} files ({:.1} MB): {}",
+                        tally.files,
+                        tally.bytes as f64 / 1e6,
+                        child_apfs
+                    ));
                 }
             }
+            other => tally.skipped.push(format!("{} ({})", child_apfs, other)),
         }
     }
+    Ok(())
+}
+
+/// Whether an image starts with a partition table, as a whole-disk image does.
+/// A FAT32 partition image also ends sector 0 in 55 AA, so only a GPT header counts.
+fn is_whole_disk_image<R: Read + Seek>(img: &mut R) -> bool {
+    let mut sig = [0u8; 8];
+    img.seek(SeekFrom::Start(512)).is_ok() && img.read_exact(&mut sig).is_ok() && &sig == b"EFI PART"
 }
 
 /// Back up a macOS drive safely before bootloader or OS upgrade operations.
 /// Modes:
 /// - `"user_data"`: Exports `/Users/<user>` (Desktop, Documents, Downloads, dotfiles, Clover/EFI backups, etc.),
-///   plus `/System/Library/CoreServices/SystemVersion.plist` and `/Library/Extensions` from APFS read-only.
+///   plus `/System/Library/CoreServices/SystemVersion.plist`, from APFS read-only. Everything left out is
+///   listed in `skipped-items.txt`.
 /// - `"raw_esp"`: Byte-for-byte `.img` snapshot of the drive's EFI System Partition.
 /// - `"raw_disk"`: Full sector-by-sector `.img` image of the drive (requires destination space >= drive size).
 pub fn backup_macos_drive<F: FnMut(&str)>(
@@ -462,11 +510,11 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
     dest_root: &Path,
     mut on_progress: F,
 ) -> Result<MacBackupSummary> {
-    let drives = list_target_drives()?;
-    let drive = drives
-        .into_iter()
-        .find(|d| d.device_path.eq_ignore_ascii_case(device_path))
-        .with_context(|| format!("Drive '{}' not found", device_path))?;
+    let drive = safety::find_drive(device_path)?;
+
+    if mode != "user_data" {
+        safety::ensure_path_not_on_drive(&drive, dest_root, "The backup folder")?;
+    }
 
     let ts = now_epoch();
     let slug = sanitize_slug(&drive.model);
@@ -565,7 +613,17 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
                     drive.device_path
                 )
             })?;
-            let mut dst = File::create(&out_path)?;
+            let planned: u64 = read_ranges.iter().map(|(s, e)| e - s).sum();
+            if let Some(free) = safety::available_space(&out_dir) {
+                if free < planned {
+                    on_progress(&format!(
+                        "Up to {:.1} GB may be needed and {:.1} GB is free. Compression usually makes it fit; if it doesn't, the snapshot is discarded.",
+                        planned as f64 / 1e9,
+                        free as f64 / 1e9
+                    ));
+                }
+            }
+            let (partial, mut dst) = PartialFile::create(&out_path)?;
             let stats = write_smart_disk_snapshot(
                 &mut src,
                 &mut dst,
@@ -574,9 +632,12 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
                 apfs_aware,
                 &mut on_progress,
             )?;
+            dst.sync_all()?;
+            drop(dst);
+            partial.keep(&out_path)?;
             let snapshot_size = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
             notes.push(format!(
-                "Compressed {:.2} GB disk -> {:.2} GB .odbimg ({} CRC32-verified chunks, {:.1}s).",
+                "Compressed {:.2} GB disk -> {:.2} GB .odbimg ({} checksummed chunks, {:.1}s).",
                 drive.size_bytes as f64 / 1e9,
                 snapshot_size as f64 / 1e9,
                 stats.saved_chunks,
@@ -613,8 +674,12 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
                 smbios_model,
                 snapshot_path: out_path.display().to_string(),
                 notes: notes.clone(),
+                drive_fingerprint: Some(drive.fingerprint.clone()),
+                restorable: true,
             };
-            let _ = std::fs::write(&manifest_path, serde_json::to_string_pretty(&snap_info)?);
+            // Without this file the snapshot would never show up in the list
+            std::fs::write(&manifest_path, serde_json::to_string_pretty(&snap_info)?)
+                .context("The snapshot was saved but its description couldn't be")?;
 
             Ok(MacBackupSummary {
                 id,
@@ -626,6 +691,7 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
                 files_copied: 1,
                 total_bytes: snapshot_size,
                 skipped_items: Vec::new(),
+                skipped_count: 0,
                 notes,
             })
         }
@@ -644,6 +710,7 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
             let out_dir = dest_root.join("macos");
             std::fs::create_dir_all(&out_dir)?;
             let out_img = out_dir.join(format!("{}.img", id));
+            safety::ensure_space(&out_dir, total_len, "this snapshot")?;
 
             let mut src = OpenOptions::new().read(true).open(&drive.device_path).with_context(|| {
                 format!(
@@ -652,7 +719,7 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
                 )
             })?;
             src.seek(SeekFrom::Start(start_off))?;
-            let mut dst = File::create(&out_img)?;
+            let (partial, mut dst) = PartialFile::create(&out_img)?;
             let mut buf = vec![0u8; 4 * 1024 * 1024]; // 4 MiB sector-aligned chunks
             let mut written = 0u64;
             let mut last_pct = 999u64;
@@ -661,7 +728,11 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
                 let want = (buf.len() as u64).min(total_len - written) as usize;
                 let n = src.read(&mut buf[..want])?;
                 if n == 0 {
-                    break;
+                    bail!(
+                        "The drive stopped returning data at {:.1} of {:.1} MB. The incomplete snapshot was discarded.",
+                        written as f64 / 1e6,
+                        total_len as f64 / 1e6
+                    );
                 }
                 dst.write_all(&buf[..n])?;
                 written += n as u64;
@@ -677,7 +748,41 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
                     ));
                 }
             }
-            dst.flush()?;
+            dst.sync_all()?;
+            drop(dst);
+            partial.keep(&out_img)?;
+
+            let whole_disk = mode == "raw_disk";
+            let (macos_version, macos_build, volume_names, bootloader_kind, smbios_model) =
+                if whole_disk { probe_raw_img_metadata(&out_img) } else { Default::default() };
+            let info = DiskSnapshotInfo {
+                id: id.clone(),
+                created_at_epoch: ts,
+                device_path: drive.device_path.clone(),
+                drive_model: drive.model.clone(),
+                format: if whole_disk { FORMAT_RAW_DISK } else { FORMAT_RAW_PARTITION }.to_string(),
+                disk_size_bytes: written,
+                snapshot_size_bytes: written,
+                allocated_bytes_read: written,
+                skipped_free_bytes: 0,
+                skipped_zero_bytes: 0,
+                saved_chunks: 0,
+                apfs_aware: false,
+                macos_summary: macos_version.as_ref().map(|v| format!("macOS {}", v)),
+                macos_version,
+                macos_build,
+                volume_names,
+                bootloader_kind,
+                smbios_model,
+                snapshot_path: out_img.display().to_string(),
+                notes: Vec::new(),
+                drive_fingerprint: Some(drive.fingerprint.clone()),
+                restorable: whole_disk,
+            };
+            std::fs::write(
+                out_dir.join(format!("{}.json", id)),
+                serde_json::to_string_pretty(&info)?,
+            )?;
 
             Ok(MacBackupSummary {
                 id,
@@ -689,7 +794,12 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
                 files_copied: 1,
                 total_bytes: written,
                 skipped_items: Vec::new(),
-                notes: vec![format!("Exact byte-for-byte {} snapshot saved.", mode)],
+                skipped_count: 0,
+                notes: vec![if whole_disk {
+                    "Exact copy of every sector on the drive.".to_string()
+                } else {
+                    "Exact copy of the EFI partition only. It can't be restored as a whole disk.".to_string()
+                }],
             })
         }
         _ => {
@@ -712,21 +822,17 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
             let out_dir = dest_root.join("macos").join(&id);
             std::fs::create_dir_all(&out_dir)?;
 
-            let mut files_copied = 0usize;
-            let mut total_bytes = 0u64;
-            let mut skipped = Vec::new();
+            let mut tally = CopyTally::default();
             let mut notes = Vec::new();
-            let max_file_bytes = 64 * 1024 * 1024; // 64 MiB per-file safety cap
-            let max_total_bytes = 4 * 1024 * 1024 * 1024u64; // 4 GiB total safety cap
 
             // Save SystemVersion.plist if present
             if let Some(sys_vol) = listing.volumes.iter().find(|v| v.role == "System").cloned() {
                 if let Ok((_, _, bytes)) =
                     apfs.read_file_bytes_by_path(&sys_vol, "/System/Library/CoreServices/SystemVersion.plist", 65536)
                 {
-                    let _ = std::fs::write(out_dir.join("SystemVersion.plist"), &bytes);
-                    files_copied += 1;
-                    total_bytes += bytes.len() as u64;
+                    std::fs::write(out_dir.join("SystemVersion.plist"), &bytes)?;
+                    tally.files += 1;
+                    tally.bytes += bytes.len() as u64;
                     if let Some(ref ver) = sys_vol.detected_macos_version {
                         notes.push(format!("Captured macOS {} system metadata from '{}'.", ver, sys_vol.name));
                     }
@@ -743,29 +849,32 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
                 .context("No unencrypted APFS Data volume found to back up")?;
 
             on_progress(&format!("Scanning /Users on '{}'...", data_vol.name));
-            let users = apfs.list_dir_by_path(&data_vol, "/Users").unwrap_or_default();
+            let users = apfs
+                .list_dir_by_path(&data_vol, "/Users")
+                .with_context(|| format!("Couldn't read /Users on '{}'", data_vol.name))?;
             for u in users {
                 if u.kind != "dir" || u.name == "Shared" || u.name.starts_with('.') {
                     continue;
                 }
                 let home_apfs = format!("/Users/{}", u.name);
-                let home_host = out_dir.join("Users").join(sanitize_rel_filename(&u.name));
-                let _ = std::fs::create_dir_all(&home_host);
+                let home_host = out_dir.join("Users").join(crate::efi_manager::sanitize_export_name(&u.name));
+                std::fs::create_dir_all(&home_host)?;
                 on_progress(&format!("Backing up home directory {}...", home_apfs));
 
                 // Export top-level dotfiles + high-value folders (Desktop, Documents, Downloads, .ssh, Clover/EFI backups, Sites)
-                let home_entries = apfs.list_dir_by_path(&data_vol, &home_apfs).unwrap_or_default();
+                let home_entries = match apfs.list_dir_by_path(&data_vol, &home_apfs) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        tally.skipped.push(format!("{} (home folder couldn't be read: {})", home_apfs, e));
+                        continue;
+                    }
+                };
                 for he in home_entries {
                     let lo = he.name.to_ascii_lowercase();
                     let child_apfs = format!("{}/{}", home_apfs, he.name);
-                    let child_host = home_host.join(sanitize_rel_filename(&he.name));
+                    let child_host = home_host.join(crate::efi_manager::sanitize_export_name(&he.name));
                     if he.kind == "file" {
-                        if let Ok((_, sz, bytes)) = apfs.read_file_bytes_by_path(&data_vol, &child_apfs, max_file_bytes) {
-                            if sz <= max_file_bytes as u64 && std::fs::write(&child_host, &bytes).is_ok() {
-                                files_copied += 1;
-                                total_bytes += bytes.len() as u64;
-                            }
-                        }
+                        copy_apfs_file(&mut apfs, &data_vol, &child_apfs, &child_host, &mut tally)?;
                     } else if he.kind == "dir" {
                         let important = matches!(
                             lo.as_str(),
@@ -780,16 +889,12 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
                                 &data_vol,
                                 &child_apfs,
                                 &child_host,
-                                &mut files_copied,
-                                &mut total_bytes,
-                                &mut skipped,
-                                max_file_bytes,
-                                max_total_bytes,
+                                &mut tally,
                                 0,
                                 &mut on_progress,
-                            );
+                            )?;
                         } else {
-                            skipped.push(format!("{}/ (non-essential bulk folder skipped in quick user backup)", child_apfs));
+                            tally.skipped.push(format!("{}/ (folder not included in a user-data backup)", child_apfs));
                         }
                     }
                 }
@@ -803,15 +908,19 @@ pub fn backup_macos_drive<F: FnMut(&str)>(
                 drive_model: drive.model,
                 mode: "user_data".to_string(),
                 backup_path: out_dir.display().to_string(),
-                files_copied,
-                total_bytes,
-                skipped_items: skipped.into_iter().take(50).collect(),
+                files_copied: tally.files,
+                total_bytes: tally.bytes,
+                skipped_count: tally.skipped.len(),
+                skipped_items: tally.skipped.iter().take(50).cloned().collect(),
                 notes,
             };
-            let _ = std::fs::write(
+            if !tally.skipped.is_empty() {
+                std::fs::write(out_dir.join("skipped-items.txt"), tally.skipped.join("\n"))?;
+            }
+            std::fs::write(
                 out_dir.join("backup-manifest.json"),
                 serde_json::to_string_pretty(&summary)?,
-            );
+            )?;
             Ok(summary)
         }
     }
@@ -864,9 +973,8 @@ struct CompressedChunk {
     disk_offset: u64,
     raw_len: u32,
     raw_crc32: u32,
-    codec: u8, // 0 = raw, 1 = deflate
+    codec: u8,
     payload: Vec<u8>,
-    was_zero: bool,
 }
 
 fn compress_chunk_worker(disk_offset: u64, raw: Vec<u8>) -> CompressedChunk {
@@ -876,9 +984,8 @@ fn compress_chunk_worker(disk_offset: u64, raw: Vec<u8>) -> CompressedChunk {
             disk_offset,
             raw_len,
             raw_crc32: 0,
-            codec: 0,
+            codec: CODEC_ZERO,
             payload: Vec::new(),
-            was_zero: true,
         };
     }
     let raw_crc32 = crc32fast::hash(&raw);
@@ -891,9 +998,8 @@ fn compress_chunk_worker(disk_offset: u64, raw: Vec<u8>) -> CompressedChunk {
                     disk_offset,
                     raw_len,
                     raw_crc32,
-                    codec: 1,
+                    codec: CODEC_DEFLATE,
                     payload: compressed,
-                    was_zero: false,
                 };
             }
         }
@@ -902,9 +1008,8 @@ fn compress_chunk_worker(disk_offset: u64, raw: Vec<u8>) -> CompressedChunk {
         disk_offset,
         raw_len,
         raw_crc32,
-        codec: 0,
+        codec: CODEC_RAW,
         payload: raw,
-        was_zero: false,
     }
 }
 
@@ -940,7 +1045,9 @@ fn write_smart_disk_snapshot<R: Read + Seek, W: Write + Seek, F: FnMut(&str)>(
     let started = Instant::now();
     let total_planned_read: u64 = ranges.iter().map(|(s, e)| e - s).sum();
     let skipped_free_bytes = disk_size.saturating_sub(total_planned_read);
-    let flags = ODBIMG_FLAG_DEFLATE | if apfs_aware { ODBIMG_FLAG_APFS_SPACEMAN } else { 0 };
+    let flags = ODBIMG_FLAG_DEFLATE
+        | ODBIMG_FLAG_ZERO_RECORDS
+        | if apfs_aware { ODBIMG_FLAG_APFS_SPACEMAN } else { 0 };
 
     let mut out = BufWriter::with_capacity(4 * 1024 * 1024, dst);
     let placeholder_hdr = encode_odbimg_header(
@@ -992,11 +1099,10 @@ fn write_smart_disk_snapshot<R: Read + Seek, W: Write + Seek, F: FnMut(&str)>(
         };
 
         for ch in compressed_batch {
-            if ch.was_zero {
+            if ch.codec == CODEC_ZERO {
                 *skipped_zero_bytes += ch.raw_len as u64;
-                continue;
             }
-            let mut rec_hdr = [0u8; 24];
+            let mut rec_hdr = [0u8; ODBIMG_RECORD_SIZE];
             rec_hdr[0..8].copy_from_slice(&ch.disk_offset.to_le_bytes());
             rec_hdr[8..12].copy_from_slice(&ch.raw_len.to_le_bytes());
             rec_hdr[12..16].copy_from_slice(&(ch.payload.len() as u32).to_le_bytes());
@@ -1006,7 +1112,7 @@ fn write_smart_disk_snapshot<R: Read + Seek, W: Write + Seek, F: FnMut(&str)>(
             out.write_all(&ch.payload)?;
             *saved_chunks += 1;
             *raw_saved_bytes += ch.raw_len as u64;
-            *bytes_compressed_written += 24 + ch.payload.len() as u64;
+            *bytes_compressed_written += (ODBIMG_RECORD_SIZE + ch.payload.len()) as u64;
         }
         Ok(())
     };
@@ -1025,10 +1131,12 @@ fn write_smart_disk_snapshot<R: Read + Seek, W: Write + Seek, F: FnMut(&str)>(
                 }
                 filled += n;
             }
-            if filled == 0 {
-                break;
+            if filled < want {
+                bail!(
+                    "The drive stopped returning data at {:.2} GB. The incomplete snapshot was discarded.",
+                    (cursor + filled as u64) as f64 / 1e9
+                );
             }
-            buf.truncate(filled);
             batch.push((cursor, buf));
             cursor += filled as u64;
             bytes_read += filled as u64;
@@ -1108,118 +1216,239 @@ fn write_smart_disk_snapshot<R: Read + Seek, W: Write + Seek, F: FnMut(&str)>(
     })
 }
 
-fn restore_odbimg_to_stream<R: Read, W: Write + Seek, F: FnMut(&str)>(
-    src: &mut R,
-    dst: &mut W,
-    target_disk_size: u64,
-    on_progress: &mut F,
-) -> Result<(u64, u64)> {
+struct OdbimgHeader {
+    disk_size: u64,
+    flags: u32,
+    records: u64,
+    raw_bytes: u64,
+    skipped_zero_bytes: u64,
+}
+
+fn read_odbimg_header<R: Read>(src: &mut R) -> Result<OdbimgHeader> {
     let mut hdr = [0u8; ODBIMG_HEADER_SIZE];
-    src.read_exact(&mut hdr)
-        .context("Failed to read ODBIMG01 snapshot header")?;
+    src.read_exact(&mut hdr).context("Failed to read the snapshot header")?;
     if &hdr[0..8] != ODBIMG_MAGIC {
-        bail!("Invalid snapshot header (expected ODBIMG01 magic)");
+        bail!("Invalid snapshot header (expected ODBIMG01)");
     }
-    let snap_disk_size = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
-    let expected_chunks = u64::from_le_bytes(hdr[24..32].try_into().unwrap());
-    let expected_raw_bytes = u64::from_le_bytes(hdr[32..40].try_into().unwrap());
-
-    if target_disk_size > 0 && target_disk_size < snap_disk_size {
-        bail!(
-            "Target drive ({:.2} GB) is smaller than snapshot source disk ({:.2} GB)",
-            target_disk_size as f64 / 1e9,
-            snap_disk_size as f64 / 1e9
-        );
+    let field = |at: usize| u64::from_le_bytes(hdr[at..at + 8].try_into().unwrap());
+    let header = OdbimgHeader {
+        disk_size: field(8),
+        flags: u32::from_le_bytes(hdr[20..24].try_into().unwrap()),
+        records: field(24),
+        raw_bytes: field(32),
+        skipped_zero_bytes: field(48),
+    };
+    // The real count is filled in last, so zero means the snapshot was interrupted
+    if header.records == 0 {
+        bail!("This snapshot was never finished, so it can't be restored");
     }
+    Ok(header)
+}
 
-    let started = Instant::now();
-    let mut last_report = Instant::now();
-    let mut chunks_restored: u64 = 0;
-    let mut bytes_written: u64 = 0;
-    let mut rec_hdr = [0u8; 24];
+enum ChunkData<'a> {
+    Bytes(&'a [u8]),
+    Zeros(u64),
+}
 
-    loop {
-        match src.read_exact(&mut rec_hdr) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(e.into()),
-        }
-        let disk_offset = u64::from_le_bytes(rec_hdr[0..8].try_into().unwrap());
-        let raw_len = u32::from_le_bytes(rec_hdr[8..12].try_into().unwrap()) as usize;
-        let stored_len = u32::from_le_bytes(rec_hdr[12..16].try_into().unwrap()) as usize;
-        let codec = rec_hdr[16];
-        let expected_crc = u32::from_le_bytes(rec_hdr[20..24].try_into().unwrap());
+/// Decode every chunk in order, checking its checksum and position before handing it to `visit`.
+fn walk_odbimg<R, V>(src: &mut R, header: &OdbimgHeader, mut visit: V) -> Result<()>
+where
+    R: Read,
+    V: FnMut(u64, ChunkData<'_>) -> Result<()>,
+{
+    let mut rec = [0u8; ODBIMG_RECORD_SIZE];
+    let mut cursor = 0u64;
+    for index in 0..header.records {
+        src.read_exact(&mut rec).with_context(|| {
+            format!("The snapshot is cut short: chunk {} of {} is missing", index + 1, header.records)
+        })?;
+        let offset = u64::from_le_bytes(rec[0..8].try_into().unwrap());
+        let raw_len = u32::from_le_bytes(rec[8..12].try_into().unwrap()) as usize;
+        let stored_len = u32::from_le_bytes(rec[12..16].try_into().unwrap()) as usize;
+        let codec = rec[16];
+        let expected_crc = u32::from_le_bytes(rec[20..24].try_into().unwrap());
 
-        if raw_len == 0 || raw_len > 16 * 1024 * 1024 || stored_len > 16 * 1024 * 1024 {
-            bail!("Corrupt snapshot chunk header at disk offset 0x{:x}", disk_offset);
-        }
+        let end = offset.checked_add(raw_len as u64).filter(|e| *e <= header.disk_size);
+        let (Some(end), true) = (
+            end,
+            raw_len > 0 && raw_len <= ODBIMG_MAX_CHUNK && stored_len <= ODBIMG_MAX_CHUNK && offset >= cursor,
+        ) else {
+            bail!("The snapshot is damaged: chunk {} has an impossible position or size", index + 1);
+        };
+        cursor = end;
 
         let mut stored = vec![0u8; stored_len];
-        src.read_exact(&mut stored)?;
-
-        let raw_buf = match codec {
-            0 => stored,
-            1 => {
-                let mut dec = DeflateDecoder::new(&stored[..]);
+        src.read_exact(&mut stored)
+            .with_context(|| format!("The snapshot is cut short inside chunk {}", index + 1))?;
+        let raw = match codec {
+            CODEC_ZERO => {
+                visit(offset, ChunkData::Zeros(raw_len as u64))?;
+                continue;
+            }
+            CODEC_RAW => stored,
+            CODEC_DEFLATE => {
                 let mut out = Vec::with_capacity(raw_len);
-                dec.read_to_end(&mut out)?;
+                // One extra byte is enough to notice a chunk that unpacks to more than it claims
+                DeflateDecoder::new(&stored[..])
+                    .take(raw_len as u64 + 1)
+                    .read_to_end(&mut out)
+                    .with_context(|| format!("The snapshot is damaged: chunk {} can't be unpacked", index + 1))?;
                 out
             }
-            other => bail!("Unsupported snapshot chunk codec: {}", other),
+            other => bail!("This snapshot uses chunk type {}, which needs a newer version of OpenDarwinBoot", other),
         };
-        if raw_buf.len() != raw_len {
-            bail!(
-                "Snapshot chunk length mismatch at 0x{:x}: got {} expected {}",
-                disk_offset,
-                raw_buf.len(),
-                raw_len
-            );
+        if raw.len() != raw_len || crc32fast::hash(&raw) != expected_crc {
+            bail!("The snapshot is damaged: chunk {} (at 0x{:x}) fails its checksum", index + 1, offset);
         }
-        let actual_crc = crc32fast::hash(&raw_buf);
-        if actual_crc != expected_crc {
-            bail!(
-                "Snapshot CRC32 mismatch at 0x{:x}: got 0x{:08x} expected 0x{:08x} (snapshot may be corrupted)",
-                disk_offset,
-                actual_crc,
-                expected_crc
-            );
-        }
+        visit(offset, ChunkData::Bytes(&raw))?;
+    }
+    Ok(())
+}
 
-        dst.seek(SeekFrom::Start(disk_offset))?;
-        dst.write_all(&raw_buf)?;
-        chunks_restored += 1;
-        bytes_written += raw_buf.len() as u64;
+/// Throttled "label: 42% (1.2/3.4 GB, 210 MB/s)" messages.
+struct Meter<'a, F: FnMut(&str)> {
+    label: &'static str,
+    total: u64,
+    done: u64,
+    started: Instant,
+    last: Instant,
+    report: &'a mut F,
+}
 
-        if last_report.elapsed().as_millis() >= 400 {
-            last_report = Instant::now();
-            let pct = if expected_raw_bytes > 0 {
-                ((bytes_written * 100) / expected_raw_bytes).min(99)
-            } else if expected_chunks > 0 {
-                ((chunks_restored * 100) / expected_chunks).min(99)
-            } else {
-                0
-            };
-            let mb_s = (bytes_written as f64 / 1e6) / started.elapsed().as_secs_f64().max(0.01);
-            on_progress(&format!(
-                "Restoring snapshot: {}% — {:.2}/{:.2} GB written ({:.0} MB/s, CRC32 verified)",
-                pct,
-                bytes_written as f64 / 1e9,
-                expected_raw_bytes as f64 / 1e9,
-                mb_s
-            ));
-        }
+impl<'a, F: FnMut(&str)> Meter<'a, F> {
+    fn new(label: &'static str, total: u64, report: &'a mut F) -> Self {
+        report(&format!("{}: 0%", label));
+        Self { label, total, done: 0, started: Instant::now(), last: Instant::now(), report }
     }
 
-    if expected_chunks > 0 && chunks_restored != expected_chunks {
-        bail!(
-            "Snapshot appears truncated: restored {} chunks, header expected {}",
-            chunks_restored,
-            expected_chunks
-        );
+    fn add(&mut self, bytes: u64) {
+        self.done += bytes;
+        if self.last.elapsed().as_millis() < 400 {
+            return;
+        }
+        self.last = Instant::now();
+        let pct = (self.done * 100).checked_div(self.total).unwrap_or(0).min(99);
+        let mb_s = (self.done as f64 / 1e6) / self.started.elapsed().as_secs_f64().max(0.01);
+        (self.report)(&format!(
+            "{}: {}% ({:.2}/{:.2} GB, {:.0} MB/s)",
+            self.label,
+            pct,
+            self.done as f64 / 1e9,
+            self.total as f64 / 1e9,
+            mb_s
+        ));
     }
+}
 
+/// Read a whole snapshot and check it, without writing anywhere.
+fn check_odbimg<R: Read + Seek, F: FnMut(&str)>(src: &mut R, on_progress: &mut F) -> Result<OdbimgHeader> {
+    src.seek(SeekFrom::Start(0))?;
+    let header = read_odbimg_header(src)?;
+    let mut meter = Meter::new("Checking snapshot", header.raw_bytes, on_progress);
+    walk_odbimg(src, &header, |_, chunk| {
+        meter.add(match chunk {
+            ChunkData::Bytes(b) => b.len() as u64,
+            ChunkData::Zeros(n) => n,
+        });
+        Ok(())
+    })?;
+    Ok(header)
+}
+
+/// Write a snapshot to `dst`. Returns `(chunks, bytes written)`.
+///
+/// Older snapshots left out all-zero areas without recording them. For those, everything between
+/// chunks is cleared so data already on the target can't show through.
+fn write_odbimg<R, W, F>(src: &mut R, dst: &mut W, on_progress: &mut F) -> Result<(u64, u64)>
+where
+    R: Read + Seek,
+    W: Write + Seek,
+    F: FnMut(&str),
+{
+    src.seek(SeekFrom::Start(0))?;
+    let header = read_odbimg_header(src)?;
+    let fill_gaps = header.flags & ODBIMG_FLAG_ZERO_RECORDS == 0 && header.skipped_zero_bytes > 0;
+    let total = if fill_gaps { header.disk_size } else { header.raw_bytes };
+    let mut meter = Meter::new("Writing", total, on_progress);
+    let mut cursor = 0u64;
+    let mut written = 0u64;
+
+    let zero_range = |dst: &mut W, from: u64, len: u64, meter: &mut Meter<'_, F>| -> Result<()> {
+        let zeros = vec![0u8; ODBIMG_CHUNK_SIZE.min(len as usize)];
+        dst.seek(SeekFrom::Start(from))?;
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(zeros.len() as u64) as usize;
+            dst.write_all(&zeros[..n])?;
+            meter.add(n as u64);
+            left -= n as u64;
+        }
+        Ok(())
+    };
+
+    walk_odbimg(src, &header, |offset, chunk| {
+        if fill_gaps && offset > cursor {
+            zero_range(dst, cursor, offset - cursor, &mut meter)?;
+            written += offset - cursor;
+        }
+        let len = match chunk {
+            ChunkData::Bytes(bytes) => {
+                dst.seek(SeekFrom::Start(offset))?;
+                dst.write_all(bytes)
+                    .with_context(|| format!("Write failed at {:.2} GB", offset as f64 / 1e9))?;
+                meter.add(bytes.len() as u64);
+                bytes.len() as u64
+            }
+            ChunkData::Zeros(n) => {
+                zero_range(dst, offset, n, &mut meter)?;
+                n
+            }
+        };
+        written += len;
+        cursor = offset + len;
+        Ok(())
+    })?;
+    if fill_gaps && cursor < header.disk_size {
+        zero_range(dst, cursor, header.disk_size - cursor, &mut meter)?;
+        written += header.disk_size - cursor;
+    }
     dst.flush()?;
-    Ok((chunks_restored, bytes_written))
+    Ok((header.records, written))
+}
+
+/// Read back every chunk of a restored snapshot and compare it with the original.
+fn verify_odbimg_on<R, D, F>(src: &mut R, dst: &mut D, on_progress: &mut F) -> Result<()>
+where
+    R: Read + Seek,
+    D: Read + Seek,
+    F: FnMut(&str),
+{
+    src.seek(SeekFrom::Start(0))?;
+    let header = read_odbimg_header(src)?;
+    let mut meter = Meter::new("Verifying drive", header.raw_bytes, on_progress);
+    let mut actual = Vec::new();
+    walk_odbimg(src, &header, |offset, chunk| {
+        let len = match chunk {
+            ChunkData::Bytes(b) => b.len(),
+            ChunkData::Zeros(n) => n as usize,
+        };
+        actual.resize(len, 0);
+        dst.seek(SeekFrom::Start(offset))?;
+        dst.read_exact(&mut actual)
+            .with_context(|| format!("Couldn't read the drive back at {:.2} GB", offset as f64 / 1e9))?;
+        let matches = match chunk {
+            ChunkData::Bytes(b) => actual == b,
+            ChunkData::Zeros(_) => is_all_zero(&actual),
+        };
+        if !matches {
+            bail!(
+                "The drive did not store what was written at {:.2} GB. Don't rely on this drive.",
+                offset as f64 / 1e9
+            );
+        }
+        meter.add(len as u64);
+        Ok(())
+    })
 }
 
 /// Fast read-only GPT + APFS + ESP metadata probe for legacy uncompressed `.img` snapshots.
@@ -1367,6 +1596,13 @@ pub fn list_disk_snapshots(backup_root: &Path) -> Result<Vec<DiskSnapshotInfo>> 
                         if let Ok(m) = std::fs::metadata(&info.snapshot_path) {
                             info.snapshot_size_bytes = m.len();
                         }
+                        // Older versions listed EFI-partition images as whole-disk snapshots
+                        if info.format == FORMAT_RAW_DISK
+                            && !File::open(&info.snapshot_path).is_ok_and(|mut f| is_whole_disk_image(&mut f))
+                        {
+                            info.format = FORMAT_RAW_PARTITION.to_string();
+                            info.restorable = false;
+                        }
                         seen_paths.insert(info.snapshot_path.to_ascii_lowercase());
                         out.push(info);
                     }
@@ -1401,12 +1637,13 @@ pub fn list_disk_snapshots(backup_root: &Path) -> Result<Vec<DiskSnapshotInfo>> 
                 .unwrap_or(0);
             let (macos_version, macos_build, volume_names, bootloader_kind, smbios_model) =
                 probe_raw_img_metadata(&p);
+            let whole_disk = File::open(&p).is_ok_and(|mut f| is_whole_disk_image(&mut f));
             let info = DiskSnapshotInfo {
                 id: stem.clone(),
                 created_at_epoch: modified,
                 device_path: String::new(),
                 drive_model: stem.clone(),
-                format: "raw_img".to_string(),
+                format: if whole_disk { FORMAT_RAW_DISK } else { FORMAT_RAW_PARTITION }.to_string(),
                 disk_size_bytes: sz,
                 snapshot_size_bytes: sz,
                 allocated_bytes_read: sz,
@@ -1421,7 +1658,9 @@ pub fn list_disk_snapshots(backup_root: &Path) -> Result<Vec<DiskSnapshotInfo>> 
                 bootloader_kind,
                 smbios_model,
                 snapshot_path: disp,
-                notes: vec!["Legacy uncompressed raw .img disk snapshot.".to_string()],
+                notes: vec!["Uncompressed .img file saved without details of the original drive.".to_string()],
+                drive_fingerprint: None,
+                restorable: whole_disk,
             };
             // Cache probed metadata in a companion .json manifest so future refreshes are instant
             let manifest_path = macos_dir.join(format!("{}.json", stem));
@@ -1556,153 +1795,19 @@ pub fn delete_macos_user_backup(backup_root: &Path, backup_id: &str) -> Result<u
     Ok(freed)
 }
 
-#[cfg(target_os = "windows")]
-fn open_raw_disk_for_restore(device_path: &str) -> Result<File> {
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::FromRawHandle;
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn CreateFileW(
-            lpFileName: *const u16,
-            dwDesiredAccess: u32,
-            dwShareMode: u32,
-            lpSecurityAttributes: *mut core::ffi::c_void,
-            dwCreationDisposition: u32,
-            dwFlagsAndAttributes: u32,
-            hTemplateFile: *mut core::ffi::c_void,
-        ) -> *mut core::ffi::c_void;
-        fn DeviceIoControl(
-            hDevice: *mut core::ffi::c_void,
-            dwIoControlCode: u32,
-            lpInBuffer: *mut core::ffi::c_void,
-            nInBufferSize: u32,
-            lpOutBuffer: *mut core::ffi::c_void,
-            nOutBufferSize: u32,
-            lpBytesReturned: *mut u32,
-            lpOverlapped: *mut core::ffi::c_void,
-        ) -> i32;
-    }
-
-    const GENERIC_READ: u32 = 0x8000_0000;
-    const GENERIC_WRITE: u32 = 0x4000_0000;
-    const FILE_SHARE_READ: u32 = 0x0000_0001;
-    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
-    const OPEN_EXISTING: u32 = 3;
-    const FILE_FLAG_WRITE_THROUGH: u32 = 0x8000_0000;
-    const INVALID_HANDLE: isize = -1;
-    const FSCTL_LOCK_VOLUME: u32 = 0x0009_0018;
-    const FSCTL_DISMOUNT_VOLUME: u32 = 0x0009_0020;
-
-    let wide: Vec<u16> = std::ffi::OsStr::new(device_path)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let handle = unsafe {
-        CreateFileW(
-            wide.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            core::ptr::null_mut(),
-            OPEN_EXISTING,
-            FILE_FLAG_WRITE_THROUGH,
-            core::ptr::null_mut(),
-        )
-    };
-    if handle as isize == INVALID_HANDLE {
-        bail!(
-            "Failed to open '{}' for raw restore (run as Administrator): {}",
-            device_path,
-            std::io::Error::last_os_error()
-        );
-    }
-    let mut bytes_ret = 0u32;
-    unsafe {
-        DeviceIoControl(
-            handle,
-            FSCTL_LOCK_VOLUME,
-            core::ptr::null_mut(),
-            0,
-            core::ptr::null_mut(),
-            0,
-            &mut bytes_ret,
-            core::ptr::null_mut(),
-        );
-        DeviceIoControl(
-            handle,
-            FSCTL_DISMOUNT_VOLUME,
-            core::ptr::null_mut(),
-            0,
-            core::ptr::null_mut(),
-            0,
-            &mut bytes_ret,
-            core::ptr::null_mut(),
-        );
-    }
-    Ok(unsafe { File::from_raw_handle(handle) })
-}
-
-#[cfg(target_os = "windows")]
-fn finalize_raw_disk_restore(disk_file: File) {
-    use std::os::windows::io::IntoRawHandle;
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn DeviceIoControl(
-            hDevice: *mut core::ffi::c_void,
-            dwIoControlCode: u32,
-            lpInBuffer: *mut core::ffi::c_void,
-            nInBufferSize: u32,
-            lpOutBuffer: *mut core::ffi::c_void,
-            nOutBufferSize: u32,
-            lpBytesReturned: *mut u32,
-            lpOverlapped: *mut core::ffi::c_void,
-        ) -> i32;
-        fn CloseHandle(hObject: *mut core::ffi::c_void) -> i32;
-    }
-    const IOCTL_DISK_UPDATE_PROPERTIES: u32 = 0x0007_0140;
-    let raw_h = disk_file.into_raw_handle();
-    let mut bytes_ret = 0u32;
-    unsafe {
-        DeviceIoControl(
-            raw_h,
-            IOCTL_DISK_UPDATE_PROPERTIES,
-            core::ptr::null_mut(),
-            0,
-            core::ptr::null_mut(),
-            0,
-            &mut bytes_ret,
-            core::ptr::null_mut(),
-        );
-        CloseHandle(raw_h);
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn open_raw_disk_for_restore(device_path: &str) -> Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(device_path)
-        .with_context(|| format!("Failed to open '{}' for raw restore (run as root)", device_path))
-}
-
-#[cfg(not(target_os = "windows"))]
-fn finalize_raw_disk_restore(disk_file: File) {
-    let _ = disk_file.sync_all();
-}
-
-/// Restores a saved `.odbimg` (CRC32-verified sparse compressed) or legacy `.img` snapshot
-/// back onto a non-system target physical drive.
+/// Write a whole-disk snapshot (`.odbimg` or raw `.img`) back onto a non-system drive.
+///
+/// The snapshot is checked from start to finish before the drive is opened, so a damaged file can't
+/// leave a half-written disk. `expected` is the fingerprint of the drive the user confirmed. With
+/// `verify`, everything is read back from the drive afterwards.
 pub fn restore_disk_snapshot<F: FnMut(&str)>(
     device_path: &str,
     snapshot_path: &Path,
+    expected: Option<&str>,
+    verify: bool,
     mut on_progress: F,
 ) -> Result<DiskRestoreSummary> {
-    let drives = list_target_drives()?;
-    let drive = drives
-        .into_iter()
-        .find(|d| d.device_path.eq_ignore_ascii_case(device_path))
-        .with_context(|| format!("Target drive '{}' not found", device_path))?;
+    let drive = safety::find_confirmed_drive(device_path, expected)?;
     if drive.is_system_disk {
         bail!(
             "SAFETY BLOCK: Refusing to restore a disk snapshot onto host system disk '{}' ({}).",
@@ -1710,85 +1815,90 @@ pub fn restore_disk_snapshot<F: FnMut(&str)>(
             drive.model
         );
     }
-    if !snapshot_path.is_file() {
-        bail!("Snapshot file '{}' not found", snapshot_path.display());
-    }
+    safety::ensure_path_not_on_drive(&drive, snapshot_path, "The snapshot")?;
 
     let started = Instant::now();
-    let mut probe = File::open(snapshot_path)?;
+    let mut src = BufReader::with_capacity(
+        4 * 1024 * 1024,
+        File::open(snapshot_path).with_context(|| format!("Can't open snapshot {}", snapshot_path.display()))?,
+    );
     let mut magic = [0u8; 8];
-    let is_odbimg = probe.read_exact(&mut magic).is_ok() && &magic == ODBIMG_MAGIC;
-    drop(probe);
+    let is_odbimg = src.read_exact(&mut magic).is_ok() && &magic == ODBIMG_MAGIC;
 
-    on_progress(&format!(
-        "Locking {} ({}) for snapshot restore...",
-        drive.device_path, drive.model
-    ));
-    let mut disk_file = open_raw_disk_for_restore(&drive.device_path)?;
-
-    let (format, chunks_restored, bytes_written) = if is_odbimg {
-        let mut src = BufReader::with_capacity(4 * 1024 * 1024, File::open(snapshot_path)?);
-        let (chunks, bytes) =
-            restore_odbimg_to_stream(&mut src, &mut disk_file, drive.size_bytes, &mut on_progress)?;
-        ("odbimg".to_string(), chunks, bytes)
+    let source_size = if is_odbimg {
+        check_odbimg(&mut src, &mut on_progress)?.disk_size
     } else {
-        let snap_len = std::fs::metadata(snapshot_path)?.len();
-        if snap_len > drive.size_bytes {
-            bail!(
-                "Raw snapshot ({:.2} GB) exceeds target drive size ({:.2} GB)",
-                snap_len as f64 / 1e9,
-                drive.size_bytes as f64 / 1e9
-            );
+        if !is_whole_disk_image(&mut src) {
+            bail!("'{}' has no partition table, so it isn't a whole-disk image. It may be a copy of a single partition. Nothing was written.", snapshot_path.display());
         }
-        let mut src = File::open(snapshot_path)?;
-        let mut buf = vec![0u8; 4 * 1024 * 1024];
-        let mut written = 0u64;
-        let mut chunks = 0u64;
-        let mut last_report = Instant::now();
-        disk_file.seek(SeekFrom::Start(0))?;
-        loop {
-            let n = src.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            let write_len = ((n + 511) / 512) * 512;
-            if write_len > n {
-                buf[n..write_len].fill(0);
-            }
-            disk_file.write_all(&buf[..write_len])?;
-            written += n as u64;
-            chunks += 1;
-            if last_report.elapsed().as_millis() >= 400 {
-                last_report = Instant::now();
-                let pct = if snap_len > 0 { ((written * 100) / snap_len).min(99) } else { 100 };
-                on_progress(&format!(
-                    "Restoring raw .img: {}% ({:.2}/{:.2} GB)",
-                    pct,
-                    written as f64 / 1e9,
-                    snap_len as f64 / 1e9
-                ));
-            }
-        }
-        disk_file.flush()?;
-        ("raw_img".to_string(), chunks, written)
+        std::fs::metadata(snapshot_path)?.len()
     };
+    if source_size > drive.size_bytes {
+        bail!(
+            "{} ({:.2} GB) is smaller than the disk in this snapshot ({:.2} GB). Nothing was written.",
+            drive.model,
+            drive.size_bytes as f64 / 1e9,
+            source_size as f64 / 1e9
+        );
+    }
 
-    finalize_raw_disk_restore(disk_file);
+    on_progress(&format!("Locking {} ({})...", drive.device_path, drive.model));
+    let mut disk = RawDisk::open(&drive)?;
+
+    let (chunks_restored, bytes_written) = if is_odbimg {
+        let written = write_odbimg(&mut src, disk.file(), &mut on_progress)?;
+        disk.sync()?;
+        if verify {
+            verify_odbimg_on(&mut src, disk.file(), &mut on_progress)?;
+        }
+        written
+    } else {
+        let mut meter = Meter::new("Writing", source_size, &mut on_progress);
+        let mut last = 0;
+        crate::rawdisk::write_image(&mut src, disk.file(), source_size, &mut |done, _| {
+            meter.add(done - last);
+            last = done;
+        })?;
+        disk.sync()?;
+        if verify {
+            let mut meter = Meter::new("Verifying drive", source_size, &mut on_progress);
+            let mut last = 0;
+            crate::rawdisk::verify_image(&mut src, disk.file(), source_size, &mut |done, _| {
+                meter.add(done - last);
+                last = done;
+            })?;
+        }
+        (source_size.div_ceil(4 * 1024 * 1024), source_size)
+    };
+    disk.finish();
+
+    let mut notes = Vec::new();
+    if !verify {
+        notes.push("The drive was not read back to check it.".to_string());
+    }
+    if drive.size_bytes > source_size {
+        notes.push(format!(
+            "This drive is {:.1} GB larger than the original. The extra space is unused, and the backup partition table needs moving to the end of the drive (Disk Utility's First Aid or 'gdisk' can do this).",
+            (drive.size_bytes - source_size) as f64 / 1e9
+        ));
+    }
     let elapsed_secs = started.elapsed().as_secs_f64();
     on_progress(&format!(
         "Restore complete: {:.2} GB written to {} in {:.1}s",
         bytes_written as f64 / 1e9,
-        drive.device_path,
+        drive.model,
         elapsed_secs
     ));
 
     Ok(DiskRestoreSummary {
         device_path: drive.device_path,
         snapshot_path: snapshot_path.display().to_string(),
-        format,
+        format: if is_odbimg { "odbimg" } else { FORMAT_RAW_DISK }.to_string(),
         chunks_restored,
         bytes_written,
         elapsed_secs,
+        verified: verify,
+        notes,
     })
 }
 
@@ -1850,11 +1960,12 @@ mod tests {
             archive_bytes.len()
         );
 
-        // Restore into a fresh buffer and verify every allocated range matches bit-for-bit
-        let mut restored = Cursor::new(vec![0u8; disk_size as usize]);
+        // Restore onto a used disk: old data must not show through where the original held zeros
+        let mut restored = Cursor::new(vec![0xCCu8; disk_size as usize]);
         let mut reader = Cursor::new(archive_bytes);
-        let (chunks, bytes) =
-            restore_odbimg_to_stream(&mut reader, &mut restored, disk_size, &mut |_| {}).unwrap();
+        check_odbimg(&mut reader, &mut |_| {}).unwrap();
+        let (chunks, bytes) = write_odbimg(&mut reader, &mut restored, &mut |_| {}).unwrap();
+        verify_odbimg_on(&mut reader, &mut restored, &mut |_| {}).unwrap();
         assert_eq!(chunks, stats.saved_chunks);
         assert!(bytes > 0);
 
@@ -1868,6 +1979,149 @@ mod tests {
             &out[15 * 1024 * 1024..16 * 1024 * 1024],
             &orig[15 * 1024 * 1024..16 * 1024 * 1024]
         );
+    }
+
+    const MIB: u64 = 1024 * 1024;
+
+    /// 4 MiB disk: data, zeros, data, zeros.
+    fn sample_disk() -> Vec<u8> {
+        let mut disk = vec![0u8; 4 * MIB as usize];
+        disk[..MIB as usize].fill(0x5A);
+        disk[2 * MIB as usize..3 * MIB as usize].fill(0xA5);
+        disk
+    }
+
+    fn capture(disk: &[u8]) -> Vec<u8> {
+        let size = disk.len() as u64;
+        let mut out = Cursor::new(Vec::new());
+        write_smart_disk_snapshot(&mut Cursor::new(disk), &mut out, size, &[(0, size)], false, &mut |_| {})
+            .unwrap();
+        out.into_inner()
+    }
+
+    /// Rewrite a snapshot the way versions before `ODBIMG_FLAG_ZERO_RECORDS` stored it.
+    fn as_old_format(archive: &[u8]) -> Vec<u8> {
+        let header = read_odbimg_header(&mut Cursor::new(archive)).unwrap();
+        let mut body = Vec::new();
+        let (mut at, mut kept, mut raw) = (ODBIMG_HEADER_SIZE, 0u64, 0u64);
+        for _ in 0..header.records {
+            let rec = &archive[at..at + ODBIMG_RECORD_SIZE];
+            let raw_len = u32::from_le_bytes(rec[8..12].try_into().unwrap()) as u64;
+            let len = ODBIMG_RECORD_SIZE + u32::from_le_bytes(rec[12..16].try_into().unwrap()) as usize;
+            if rec[16] != CODEC_ZERO {
+                body.extend_from_slice(&archive[at..at + len]);
+                kept += 1;
+                raw += raw_len;
+            }
+            at += len;
+        }
+        let mut out = encode_odbimg_header(
+            header.disk_size,
+            ODBIMG_CHUNK_SIZE as u32,
+            ODBIMG_FLAG_DEFLATE,
+            kept,
+            raw,
+            0,
+            header.skipped_zero_bytes,
+        )
+        .to_vec();
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn restoring_over_a_used_disk_is_exact_for_new_and_old_snapshots() {
+        let disk = sample_disk();
+        let archive = capture(&disk);
+        for (label, bytes) in [("new", archive.clone()), ("old", as_old_format(&archive))] {
+            let mut target = Cursor::new(vec![0xCCu8; disk.len()]);
+            write_odbimg(&mut Cursor::new(&bytes), &mut target, &mut |_| {}).unwrap();
+            assert!(target.get_ref() == &disk, "{label} snapshot left stale data behind");
+        }
+    }
+
+    #[test]
+    fn damaged_or_unfinished_snapshots_are_caught_before_writing() {
+        let archive = capture(&sample_disk());
+        assert!(check_odbimg(&mut Cursor::new(&archive), &mut |_| {}).is_ok());
+
+        let mut flipped = archive.clone();
+        flipped[ODBIMG_HEADER_SIZE + ODBIMG_RECORD_SIZE + 4] ^= 0xFF;
+        assert!(check_odbimg(&mut Cursor::new(&flipped), &mut |_| {}).is_err());
+
+        let cut = &archive[..archive.len() - 10];
+        assert!(check_odbimg(&mut Cursor::new(cut), &mut |_| {}).is_err());
+
+        let mut out_of_range = archive.clone();
+        out_of_range[ODBIMG_HEADER_SIZE..ODBIMG_HEADER_SIZE + 8].copy_from_slice(&(1u64 << 40).to_le_bytes());
+        assert!(check_odbimg(&mut Cursor::new(&out_of_range), &mut |_| {}).is_err());
+
+        let mut unfinished = archive;
+        unfinished[24..32].fill(0);
+        assert!(check_odbimg(&mut Cursor::new(&unfinished), &mut |_| {}).is_err());
+    }
+
+    #[test]
+    fn read_back_check_notices_a_bad_drive() {
+        let archive = capture(&sample_disk());
+        let mut target = Cursor::new(vec![0u8; 4 * MIB as usize]);
+        write_odbimg(&mut Cursor::new(&archive), &mut target, &mut |_| {}).unwrap();
+        verify_odbimg_on(&mut Cursor::new(&archive), &mut target, &mut |_| {}).unwrap();
+        // In an area that should be zeros
+        target.get_mut()[MIB as usize + 5] = 1;
+        assert!(verify_odbimg_on(&mut Cursor::new(&archive), &mut target, &mut |_| {}).is_err());
+    }
+
+    #[test]
+    fn a_drive_that_stops_early_fails_the_snapshot() {
+        let mut short = Cursor::new(vec![1u8; MIB as usize]);
+        let mut out = Cursor::new(Vec::new());
+        let r = write_smart_disk_snapshot(&mut short, &mut out, 2 * MIB, &[(0, 2 * MIB)], false, &mut |_| {});
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn an_efi_partition_image_is_never_offered_as_a_disk() {
+        let root = std::env::temp_dir().join(format!("odb_partition_img_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("macos");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // A FAT32 boot sector ends in 55 AA just like an MBR does
+        let mut fat = vec![0u8; 8192];
+        fat[510] = 0x55;
+        fat[511] = 0xAA;
+        std::fs::write(dir.join("macos-raw_esp-stick-1.img"), &fat).unwrap();
+        let mut gpt = fat.clone();
+        gpt[512..520].copy_from_slice(b"EFI PART");
+        std::fs::write(dir.join("macos-raw_disk-stick-2.img"), &gpt).unwrap();
+
+        // Twice: the first pass writes manifests, the second reads them back
+        for _ in 0..2 {
+            let found = list_disk_snapshots(&root).unwrap();
+            assert_eq!(found.len(), 2);
+            for snap in found {
+                assert_eq!(snap.restorable, snap.id.contains("raw_disk"), "{}", snap.id);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_backups_leave_nothing_behind() {
+        let path = std::env::temp_dir().join(format!("odb_partial_{}.img", std::process::id()));
+        let temp = {
+            let (partial, _file) = PartialFile::create(&path).unwrap();
+            assert!(partial.temp_path().exists());
+            partial.temp_path().to_path_buf()
+        };
+        assert!(!temp.exists() && !path.exists());
+
+        let (partial, file) = PartialFile::create(&path).unwrap();
+        drop(file);
+        partial.keep(&path).unwrap();
+        assert!(path.exists() && !temp.exists());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
