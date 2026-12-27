@@ -609,7 +609,7 @@ dependencies = [
 
 [[package]]
 name = "odb-cli"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "odb-fetch"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -640,7 +640,7 @@ dependencies = [
 
 [[package]]
 name = "odb-flash"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -654,11 +654,11 @@ dependencies = [
 
 [[package]]
 name = "odb-host"
-version = "0.5.4"
+version = "0.6.0"
 
 [[package]]
 name = "odb-kc"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "lzfse_rust",
@@ -669,7 +669,7 @@ dependencies = [
 
 [[package]]
 name = "odb-probe"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "odb-host",
@@ -679,7 +679,7 @@ dependencies = [
 
 [[package]]
 name = "odb-solver"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "odb-probe",
@@ -689,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "odb-synth"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "odb-fetch",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "odb-vm"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "odb-host",
@@ -719,7 +719,7 @@ dependencies = [
 
 [[package]]
 name = "odb-x86port"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "odb-flash",
