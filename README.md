@@ -2,7 +2,7 @@
 
 **Open-Source macOS GPU Driver Stack (`NVDATuring.kext` for GTX 1660 Ti / `TU116` & Beyond) and Universal Hardware-Profiling, Driver-Building, and Boot-Disk Platform**
 
-> **Where things stand (2026-12-22):** the boot-drive app is at v0.5.4 and is used from Windows. The NVIDIA driver work runs on a different card from the one below: an RTX 5070 Ti on bare-metal macOS 13.7.8, on the unmerged branch `feat/opendarwin-nv-iofb-extended-desktop-v0.3.6`. Read [`docs/STRATEGY_REVIEW.md`](./docs/STRATEGY_REVIEW.md) before planning new work.
+> **Where things stand (2026-12-22):** the boot-drive app is at v0.5.4 and is used from Windows. Version 0.6.0 (2026-12-26) is a pre-release: it builds and passes its tests, but nobody has tried it on a real drive yet, so use a spare one first. The NVIDIA driver work runs on a different card from the one below: an RTX 5070 Ti on bare-metal macOS 13.7.8, on the unmerged branch `feat/opendarwin-nv-iofb-extended-desktop-v0.3.6`. Read [`docs/STRATEGY_REVIEW.md`](./docs/STRATEGY_REVIEW.md) before planning new work.
 >
 > **Original Proximate Goal:** Bring up a clean-room, open-source macOS XNU/IOKit kernel driver and graphics stack for the **NVIDIA GeForce GTX 1660 Ti (`TU116`)** on Proxmox (`pve`) via VFIO passthrough, targeting **macOS Monterey (12.7.x)**.
 >
